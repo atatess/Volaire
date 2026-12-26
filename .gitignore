@@ -1,0 +1,32 @@
+# macOS and local build products
+.DS_Store
+.build/
+/dist/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Credentials and machine-specific configuration
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.key
+*.pem
+auth.json
+credentials.json
+secrets/
+
+# Raw observation data, experiment output and local weights
+.local/
+captures/
+recordings/
+traces/
+private/
+runs/
+*.jsonl
+*.log
+*.sqlite*
+*.gguf
+*.safetensors

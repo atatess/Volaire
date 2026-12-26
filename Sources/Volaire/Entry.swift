@@ -1,0 +1,26 @@
+import AppKit
+import SwiftUI
+import VolaireCore
+
+@main
+struct Launcher {
+    @MainActor
+    static func main() {
+        let args = CommandLine.arguments
+        if args.count == 2, ["--check-access", "--request-screen-access"].contains(args[1]) {
+            _ = NSApplication.shared
+            let screen = CGPreflightScreenCaptureAccess()
+                || (args[1] == "--request-screen-access" && CGRequestScreenCaptureAccess())
+            print("Accessibility=\(AXIsProcessTrusted()) ScreenRecording=\(screen)")
+            return
+        }
+        if args.count == 3, ["--practice-window", "--practice-focus-test"].contains(args[1]),
+           let document = UUID(uuidString: args[2]) {
+            PracticeWindow.run(document: document, testFocus: args[1] == "--practice-focus-test")
+        } else if args.contains("--check-practice") || args.contains("--measure-practice") {
+            PracticeTest.run(measure: args.contains("--measure-practice"))
+        } else {
+            VolaireApp.main()
+        }
+    }
+}

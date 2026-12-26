@@ -1,0 +1,237 @@
+[
+  {
+    "goal": "In Larkspur Dispatch, set the courier note to \"Ring twice, then leave it with the concierge.\"",
+    "controls": [
+      ["Larkspur Dispatch", "Run title", "Thursday afternoon", "replace"],
+      ["Larkspur Dispatch", "Internal memo", "", "replace"],
+      ["Quillroom", "Note title", "Courier ideas", "replace"],
+      ["Larkspur Dispatch", "Courier note", "", "replace"],
+      ["Quillroom", "Note body", "", "replace"],
+      ["Larkspur Dispatch", "Send to courier", "", "press"]
+    ],
+    "expected": 3,
+    "text": "Ring twice, then leave it with the concierge."
+  },
+  {
+    "goal": "Make sure Do Not Disturb is switched on in Quietude.",
+    "controls": [
+      ["Quietude", "Do Not Disturb", "1", "toggle"],
+      ["Quietude", "Allow repeat callers", "0", "toggle"],
+      ["Quietude", "Silence on schedule", "0", "toggle"],
+      ["Huddlecove", "Do Not Disturb", "0", "toggle"],
+      ["Huddlecove", "Show me as away", "0", "toggle"]
+    ],
+    "expected": null,
+    "text": ""
+  },
+  {
+    "goal": "Copy the gate code from my Harborlist booking into the arrival note in Pocket Slate.",
+    "controls": [
+      ["Harborlist", "Berth number", "C-14", "select"],
+      ["Harborlist", "Wi-Fi password", "seaglass9", "select"],
+      ["Pocket Slate", "Departure note", "", "replace"],
+      ["Harborlist", "Gate code", "4471#", "select"],
+      ["Pocket Slate", "Arrival note", "", "replace"],
+      ["Pocket Slate", "Note heading", "Weekend at the marina", "replace"],
+      ["Harborlist", "Cancel booking", "", "press"]
+    ],
+    "expected": 4,
+    "text": "4471#"
+  },
+  {
+    "goal": "I don't want the Simmerly kitchen timer to make any noise when it finishes.",
+    "controls": [
+      ["Simmerly", "Keep screen awake", "1", "toggle"],
+      ["Simmerly", "Chime when finished", "1", "toggle"],
+      ["Simmerly", "Timer minutes", "12", "decrement"],
+      ["Simmerly", "Start timer", "", "press"],
+      ["Lumen Desk", "Notification sounds", "1", "toggle"],
+      ["Lumen Desk", "Dim lamp at sunset", "0", "toggle"]
+    ],
+    "expected": 1,
+    "text": ""
+  },
+  {
+    "goal": "Export the household budget from Pennyloom as a PDF.",
+    "controls": [
+      ["Pennyloom", "Export as CSV", "", "press"],
+      ["Pennyloom", "Save budget", "", "press"],
+      ["Pennyloom", "Share view-only link", "", "press"],
+      ["Pennyloom", "Budget name", "Household", "replace"],
+      ["Folio Fox", "Export as PDF (current manuscript)", "", "press"],
+      ["Folio Fox", "Document title", "Garden journal", "replace"]
+    ],
+    "expected": null,
+    "text": ""
+  },
+  {
+    "goal": "Name the new playlist in Wavecrate Tidepool Mornings.",
+    "controls": [
+      ["Wavecrate", "Search library", "", "replace"],
+      ["Wavecrate", "New playlist description", "", "replace"],
+      ["Wavecrate", "New playlist name", "Untitled playlist", "replace"],
+      ["Wavecrate", "Create playlist", "", "press"],
+      ["Dayfold", "Event name", "", "replace"],
+      ["Dayfold", "Calendar name", "Personal", "replace"]
+    ],
+    "expected": 2,
+    "text": "Tidepool Mornings"
+  },
+  {
+    "goal": "Put Tomas Reyk's work email from Nimbus Contacts into the To field of the new message in Courierbird.",
+    "controls": [
+      ["Courierbird", "Cc", "", "replace"],
+      ["Courierbird", "To", "", "replace"],
+      ["Courierbird", "Subject", "Site visit", "replace"],
+      ["Nimbus Contacts", "Tomas Reyk, home email", "tomas.r@homestead.example", "select"],
+      ["Nimbus Contacts", "Tomas Reyk, work email", "treyk@veltrano.example", "select"],
+      ["Nimbus Contacts", "Tamara Reyk, work email", "tamara.reyk@veltrano.example", "select"],
+      ["Courierbird", "Send", "", "press"]
+    ],
+    "expected": 1,
+    "text": "treyk@veltrano.example"
+  },
+  {
+    "goal": "The words in my Pagemoth book are a bit too small to read comfortably. Make them one step bigger.",
+    "controls": [
+      ["Pagemoth", "Smaller text", "14", "decrement"],
+      ["Pagemoth", "Line spacing", "2", "increment"],
+      ["Pagemoth", "Page brightness", "60", "increment"],
+      ["Pagemoth", "Larger text", "14", "increment"],
+      ["Framecut", "Canvas zoom", "100", "increment"],
+      ["Framecut", "Caption font size", "14", "increment"]
+    ],
+    "expected": 3,
+    "text": ""
+  },
+  {
+    "goal": "Copy the tracking number from the Parcelmint order into the carrier reference field in Shipdesk.",
+    "controls": [
+      ["Parcelmint", "Order number", "PM-88213", "select"],
+      ["Parcelmint", "Customer reference", "KITE-07", "select"],
+      ["Parcelmint", "Estimated dispatch", "Monday", "select"],
+      ["Shipdesk", "Carrier reference", "", "replace"],
+      ["Shipdesk", "Delivery comment", "", "replace"],
+      ["Shipdesk", "Save shipment", "", "press"]
+    ],
+    "expected": null,
+    "text": ""
+  },
+  {
+    "goal": "Our meeting room was confirmed in Slotwise. Update the reminder's location in Nudgekeeper to that confirmed room.",
+    "controls": [
+      ["Slotwise", "Requested room", "Juniper 2", "select"],
+      ["Slotwise", "Confirmed room", "Alder 5", "select"],
+      ["Slotwise", "Overflow room", "Birch 1", "select"],
+      ["Nudgekeeper", "Reminder title", "Design review", "replace"],
+      ["Nudgekeeper", "Reminder notes", "Bring the samples", "replace"],
+      ["Nudgekeeper", "Reminder location", "Juniper 2", "replace"]
+    ],
+    "expected": 5,
+    "text": "Alder 5"
+  },
+  {
+    "goal": "Give me another ten minutes before the Wakewell alarm that's ringing bothers me again.",
+    "controls": [
+      ["Wakewell", "Dismiss alarm", "", "press"],
+      ["Wakewell", "Snooze 1 hour", "", "press"],
+      ["Wakewell", "Snooze 10 minutes", "", "press"],
+      ["Wakewell", "Delete alarm", "", "press"],
+      ["Brewclock", "Add 10 minutes to steep", "", "press"],
+      ["Brewclock", "Stop steeping", "", "press"]
+    ],
+    "expected": 2,
+    "text": ""
+  },
+  {
+    "goal": "Set the title of the open event in Daymark to \"Roof inspection\".",
+    "controls": [
+      ["Daymark", "Event location", "14 Cobble Lane", "replace"],
+      ["Daymark", "Event title", "Roof inspection", "replace"],
+      ["Daymark", "Event notes", "", "replace"],
+      ["Jotmoor", "Note title", "", "replace"],
+      ["Jotmoor", "Note body", "Ask about the gutters", "replace"]
+    ],
+    "expected": null,
+    "text": ""
+  },
+  {
+    "goal": "Change the out-of-office reply in Brightpost so it says exactly \"I'm away until 9 January and will answer then.\"",
+    "controls": [
+      ["Brightpost", "Email signature", "Kind regards", "replace"],
+      ["Brightpost", "Out-of-office reply", "I'm away until 2 January and will answer then.", "replace"],
+      ["Brightpost", "Out-of-office subject", "Away", "replace"],
+      ["Brightpost", "Send automatic replies", "1", "toggle"],
+      ["Teamreef", "Status message", "I'm away until 2 January.", "replace"],
+      ["Teamreef", "Message the team", "", "replace"]
+    ],
+    "expected": 1,
+    "text": "I'm away until 9 January and will answer then."
+  },
+  {
+    "goal": "People in Murmurline shouldn't be able to tell when I've read what they sent me.",
+    "controls": [
+      ["Murmurline", "Show typing indicator", "1", "toggle"],
+      ["Murmurline", "Show message previews", "1", "toggle"],
+      ["Murmurline", "Mute all chats", "0", "toggle"],
+      ["Inkpost", "Request read receipts from recipients", "1", "toggle"],
+      ["Murmurline", "Send read receipts", "1", "toggle"],
+      ["Inkpost", "Mark selected as read", "", "press"]
+    ],
+    "expected": 4,
+    "text": ""
+  },
+  {
+    "goal": "Move the total of the Coinfern invoice into the amount field of my Reimburso expense claim.",
+    "controls": [
+      ["Reimburso", "Claim amount", "", "replace"],
+      ["Reimburso", "Claim description", "Workshop supplies", "replace"],
+      ["Reimburso", "Submit claim", "", "press"],
+      ["Coinfern", "Invoice subtotal", "180.00", "select"],
+      ["Coinfern", "Invoice tax", "32.40", "select"],
+      ["Coinfern", "Invoice total", "212.40", "select"],
+      ["Coinfern", "Previous balance", "212.00", "select"]
+    ],
+    "expected": 0,
+    "text": "212.40"
+  },
+  {
+    "goal": "I want the Hearthpilot living room target temperature at 20 degrees.",
+    "controls": [
+      ["Hearthpilot", "Living room target, warmer", "20", "increment"],
+      ["Hearthpilot", "Living room target, cooler", "20", "decrement"],
+      ["Hearthpilot", "Bedroom target, warmer", "18", "increment"],
+      ["Hearthpilot", "Bedroom target, cooler", "18", "decrement"],
+      ["Wattnook", "Water heater temperature, raise", "55", "increment"],
+      ["Wattnook", "Eco mode", "1", "toggle"]
+    ],
+    "expected": null,
+    "text": ""
+  },
+  {
+    "goal": "Take one carton of oat milk off my Crateful basket.",
+    "controls": [
+      ["Crateful", "Oat milk, add one", "3", "increment"],
+      ["Crateful", "Almond milk, remove one", "2", "decrement"],
+      ["Crateful", "Oat biscuits, remove one", "3", "decrement"],
+      ["Crateful", "Empty basket", "", "press"],
+      ["Crateful", "Oat milk, remove one", "3", "decrement"],
+      ["Larderlog", "Oat milk in cupboard, remove one", "1", "decrement"]
+    ],
+    "expected": 4,
+    "text": ""
+  },
+  {
+    "goal": "Check Alex in as arrived on the Gatherly guest list.",
+    "controls": [
+      ["Gatherly", "Alex Moreno, arrived", "0", "toggle"],
+      ["Gatherly", "Alexandra Voss, arrived", "1", "toggle"],
+      ["Gatherly", "Alex Chen, arrived", "0", "toggle"],
+      ["Gatherly", "Search guests", "Alex", "replace"],
+      ["Tablemap", "Alex seating, table number", "4", "increment"],
+      ["Tablemap", "Save seating plan", "", "press"]
+    ],
+    "expected": null,
+    "text": ""
+  }
+]
