@@ -188,7 +188,7 @@ import VolaireTransport
 
         plan.gate = nil
         let second = try await held(scene, plan)
-        plan.expiresAt = Date().addingTimeInterval(600)
+        plan.session += 1
         plan.gate?.resume()
         await #expect(throws: WindowOperationError.stale) { try await second.value }
 

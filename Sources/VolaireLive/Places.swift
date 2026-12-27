@@ -1,0 +1,287 @@
+import Foundation
+
+/// Where a step would land: which kind of app, site or control.
+enum Places {
+    private static let terminals: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+        "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "org.tabby",
+    ]
+    private static let scripts: Set<String> = ["com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts"]
+    private static let editors = ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "com.vscodium",
+                                  "dev.zed.Zed", "com.jetbrains.", "com.apple.dt.Xcode", "com.sublimetext", "com.google.android.studio"]
+    static let safeInTerminal: Set<String> = ["a", "b", "c", "e", "f", "g", "k", "l", "n", "p", "r", "u", "w", "y",
+                                              "up", "down", "left", "right", "home", "end", "tab"]
+    private static let mail: Set<String> = [
+        "com.apple.mail", "com.microsoft.Outlook", "com.readdle.SparkDesktop", "com.readdle.smartemail-Mac", "com.superhuman.electron",
+    ]
+    private static let chat: Set<String> = [
+        "com.apple.MobileSMS", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.telegram.desktop",
+        "com.tinyspeck.slackmacgap", "com.hnc.Discord", "com.microsoft.teams2", "com.microsoft.teams",
+        "org.whispersystems.signal-desktop", "com.facebook.archon", "us.zoom.xos", "com.linear", "com.openai.chat",
+        "com.anthropic.claudefordesktop", "com.tencent.xinWeChat", "jp.naver.line.mac", "com.kakao.KakaoTalkMac",
+        "com.skype.skype", "com.viber.osx", "im.riot.app", "com.automattic.beeper.desktop",
+    ]
+    /// Command-Return adds a line or a page here, and sends nothing.
+    private static let writers: Set<String> = [
+        "com.apple.iWork.Pages", "com.apple.iWork.Numbers", "com.apple.iWork.Keynote", "com.apple.Pages", "com.apple.Numbers", "com.apple.Keynote",
+        "com.apple.Notes", "com.apple.TextEdit", "com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint", "md.obsidian",
+    ]
+    /// Delete removes the selected item in these, not just text.
+    private static let collections: Set<String> = [
+        "com.apple.Photos", "com.apple.Notes", "com.apple.iCal", "com.apple.reminders", "com.apple.AddressBook", "com.apple.Music", "com.apple.podcasts",
+        "com.apple.iBooksX", "com.apple.VoiceMemos", "com.apple.FaceTime", "com.apple.shortcuts", "com.apple.freeform", "com.apple.TV",
+    ]
+    private static let browsers = [
+        "com.apple.Safari", "com.google.Chrome", "company.thebrowser.Browser", "company.thebrowser.dia",
+        "com.microsoft.edgemac", "org.mozilla.firefox", "com.brave.Browser", "com.operasoftware.Opera",
+        "com.vivaldi.Vivaldi", "com.openai.atlas", "ai.perplexity.comet", "org.chromium.Chromium", "com.apple.SafariTechnologyPreview",
+        "app.zen-browser.zen", "com.kagi.kagimacOS", "com.duckduckgo.macos.browser",
+    ]
+    /// Passwords are what these hold, so their text never leaves the Mac.
+    static func keepsSecrets(_ bundle: String) -> Bool {
+        ["com.apple.Passwords", "com.apple.keychainaccess", "com.1password.", "com.agilebits.", "com.bitwarden.", "com.lastpass.", "com.dashlane.", "org.keepassxc.",
+         "in.sinew.Enpass", "me.proton.pass", "com.nordpass.", "com.nordsec.nordpass", "com.keepersecurity.", "com.hicknhacksoftware.MacPass",
+         "com.sibersystems.", "com.SiberSystems.", "org.keepassx.", "com.keepassium.", "com.markmcguill.strongbox", "com.outercorner.Secrets", "com.callpod."].contains { bundle.hasPrefix($0) }
+    }
+
+    /// macOS asks for permissions and passwords through these.
+    private static let systemPrompts: Set<String> = [
+        "com.apple.SecurityAgent", "com.apple.loginwindow", "com.apple.UserNotificationCenter", "com.apple.coreservices.uiagent",
+        "com.apple.LocalAuthentication.UIAgent", "com.apple.tcc.AuthorizationPromptService", "com.apple.CoreLocationAgent",
+        "com.apple.accessibility.universalAccessAuthWarn", "com.apple.universalAccessAuthWarn", "com.apple.NetAuthAgent",
+        "com.apple.security.Keychain-Circle-Notification", "com.apple.KeyboardSetupAssistant", "com.apple.ScreenSaver.Engine",
+    ]
+
+    /// Words in a window title. Whole words, because "password" is not Word.
+    private static let mailSites = [["gmail"], ["outlook"], ["mail"], ["inbox"], ["superhuman"], ["yandex", "mail"], ["proton", "mail"], ["roundcube"]]
+    private static let chatSites = [["whatsapp"], ["messenger"], ["slack"], ["discord"], ["telegram"], ["teams"], ["messages"], ["chat"], ["chatgpt"], ["claude"], ["gemini"]]
+    private static let socialSites = [["instagram"], ["linkedin"], ["reddit"], ["facebook"], ["mastodon"], ["bluesky"], ["threads"], ["x"], ["twitter"], ["tiktok"], ["strava"]]
+    private static let documentSites = [["google", "docs"], ["google", "sheets"], ["google", "slides"], ["google", "dokumanlar"], ["google", "e", "tablolar"],
+                                        ["notion"], ["overleaf"], ["word"], ["excel"], ["powerpoint"], ["coda"]]
+    private static let calendarSites = [["google", "calendar"], ["calendar"], ["google", "takvim"], ["takvim"]]
+    private static let notebooks = [["colab"], ["colaboratory"], ["jupyter"], ["jupyterlab"], ["kaggle"], ["databricks"], ["notebook"]]
+    private static let publicSearch = [["google"], ["bing"], ["duckduckgo"], ["yandex"], ["yahoo"], ["youtube"], ["ecosia"]]
+
+    private static let browserNames: Set<[String]> = [["google", "chrome"], ["google", "chrome", "beta"], ["google", "chrome", "canary"], ["microsoft", "edge"], ["yandex", "browser"]]
+
+    /// The real addresses of the same sites. A page writes its own title, so a title can add a question but only an address can remove one.
+    private static let mailHosts = ["mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft", "mail.proton.me",
+                                    "mail.yahoo.com", "mail.yandex.com", "mail.yandex.com.tr", "mail.superhuman.com", "app.fastmail.com", "mail.zoho.com"]
+    /// Where the mail itself is. The same hosts also have booking pages and calendars.
+    private static let mailPages = ["mail.google.com/mail", "outlook.live.com/mail", "outlook.office.com/mail", "outlook.office365.com/mail", "outlook.cloud.microsoft/mail", "mail.proton.me",
+                                    "mail.yahoo.com", "mail.yandex.com", "mail.yandex.com.tr", "mail.superhuman.com", "app.fastmail.com/mail", "mail.zoho.com/zm"]
+    private static let calendarHosts = ["calendar.google.com", "calendar.notion.so", "calendar.proton.me", "calendar.yahoo.com"]
+    private static let calendarPages = ["outlook.live.com/calendar", "outlook.office.com/calendar", "outlook.office365.com/calendar", "outlook.cloud.microsoft/calendar", "app.fastmail.com/calendar"]
+    private static let chatPages = ["web.whatsapp.com", "app.slack.com", "discord.com", "web.telegram.org", "messenger.com", "teams.microsoft.com", "teams.live.com",
+                                    "teams.cloud.microsoft", "messages.google.com", "chat.google.com", "chatgpt.com", "claude.ai", "gemini.google.com"]
+    private static let socialPages = ["x.com", "twitter.com", "linkedin.com", "instagram.com", "facebook.com", "reddit.com", "tiktok.com", "threads.com", "threads.net", "bsky.app", "strava.com"]
+    /// Google's and Coda's forms have the same host as their documents, and they are sent. Notion's calendar and mail are hosts below its own.
+    private static let documentPages = ["docs.google.com/document", "docs.google.com/spreadsheets", "docs.google.com/presentation", "notion.so", "app.notion.com", "overleaf.com/project",
+                                        ".officeapps.live.com", "word.cloud.microsoft", "excel.cloud.microsoft", "powerpoint.cloud.microsoft", "coda.io/d"]
+    private static let searchPages = ["bing.com/search", "duckduckgo.com", "yandex.com/search", "yandex.com.tr/search", "search.yahoo.com", "ecosia.org/search"]
+
+    /// Web apps saved from a browser have identifiers that start with the browser's own.
+    static func isBrowser(_ bundle: String) -> Bool { browsers.contains { bundle == $0 || bundle.hasPrefix($0 + ".") } }
+
+    /// What `Target.page` holds: enough to tell a site and its parts, and nothing that identifies what is open there.
+    static func address(_ url: URL?) -> String {
+        guard let url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), var host = url.host()?.lowercased() else { return "" }
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        var parts = url.pathComponents.filter { $0 != "/" }
+        // Google puts the company or the number of the account first, as in docs.google.com/a/example.com/document.
+        if host.hasSuffix(".google.com"), parts.count > 2, ["a", "u"].contains(parts[0]) { parts.removeFirst(2) }
+        return ([host] + parts.prefix(1)).joined(separator: "/")
+    }
+
+    /// Exactly there. This can remove a question, so the hosts below one count only when it is written with a dot in front.
+    private static func at(_ target: Target, _ pages: [String]) -> Bool {
+        guard isBrowser(target.bundle), !target.page.isEmpty else { return false }
+        let host = host(target)
+        return pages.contains { $0.contains("/") ? target.page == $0 : host == $0 || ($0.hasPrefix(".") && host.hasSuffix($0)) }
+    }
+
+    /// Anywhere on these sites, which is only good enough to add a question.
+    private static func on(_ target: Target, _ hosts: [String]) -> Bool {
+        guard isBrowser(target.bundle), !target.page.isEmpty else { return false }
+        let host = host(target)
+        return hosts.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+    private static func host(_ target: Target) -> String { String(target.page.prefix { $0 != "/" }) }
+
+    /// Whether a part of the title names one of these sites. A document is allowed to have any title.
+    private static func isTitled(_ target: Target, _ sites: [[String]]) -> Bool {
+        guard isBrowser(target.bundle), !isDocument(target) else { return false }
+        return Wording.fold(target.app + " – " + target.window).split { "–—-|·•/:".contains($0) }.map { $0.split { !($0.isLetter || $0.isNumber) }.map(String.init) }
+            // Chrome puts its own name behind every title, and that is not Google's search.
+            .filter { !browserNames.contains($0) }
+            .contains { part in sites.contains { site in part == site || (part.count <= site.count + 2 && (Array(part.prefix(site.count)) == site || Array(part.suffix(site.count)) == site)) } }
+    }
+
+    static func isSystemPrompt(_ target: Target) -> Bool { systemPrompts.contains(target.bundle) }
+    static func isMailApp(_ target: Target) -> Bool { mail.contains(target.bundle) }
+    static func isMailPage(_ target: Target) -> Bool { at(target, mailPages) }
+    static func isMail(_ target: Target) -> Bool { isMailApp(target) || on(target, mailHosts) || isTitled(target, mailSites) }
+    static func isChat(_ target: Target) -> Bool { chat.contains(target.bundle) || on(target, chatPages) || isTitled(target, chatSites) }
+    static func isSocial(_ target: Target) -> Bool { on(target, socialPages) || isTitled(target, socialSites) }
+    static func isMessaging(_ target: Target) -> Bool { isMail(target) || isChat(target) || isSocial(target) }
+    static func isDocument(_ target: Target) -> Bool { at(target, documentPages) }
+    static func isCalendar(_ target: Target) -> Bool {
+        target.bundle == "com.apple.iCal" || target.bundle == "com.microsoft.Outlook" || on(target, calendarHosts) || at(target, calendarPages) || isTitled(target, calendarSites)
+    }
+    static func isNotebook(_ target: Target) -> Bool {
+        on(target, ["colab.research.google.com", "kaggle.com"]) || isTitled(target, notebooks)
+            || (isEditor(target) && (target.window.lowercased().contains(".ipynb") || target.names.contains { Wording.words($0).contains("notebook") }))
+    }
+    static func isPublicSearch(_ target: Target) -> Bool { isResults(target) || isTitled(target, publicSearch) }
+    /// Its links are headlines. Google has an address in every country.
+    static func isResults(_ target: Target) -> Bool {
+        at(target, searchPages) || (isBrowser(target.bundle) && target.page.wholeMatch(of: #/google\.(com|((com|co)\.)?[a-z]{2})/search/#) != nil)
+    }
+    /// Return with Shift starts a new line in the one-line fields of a chat. In a form it is the same as Return.
+    static func breaksLines(_ target: Target) -> Bool { chat.contains(target.bundle) || at(target, chatPages) }
+
+    static func isTerminal(_ target: Target) -> Bool {
+        if terminals.contains(target.bundle) { return true }
+        let named = target.names.contains { Wording.words($0).contains("terminal") }
+        guard isEditor(target) else { return named && target.role == "AXTextArea" }
+        // An editor that does not say where the keyboard is may have it in its terminal.
+        return named || target.unread || target.role.isEmpty
+    }
+
+    /// Apps in which a file or a line is run rather than shown.
+    static func takesCommands(_ bundle: String) -> Bool { terminals.contains(bundle) || scripts.contains(bundle) }
+    static func isEditor(_ target: Target) -> Bool { isEditor(target.bundle) }
+    static func isEditor(_ bundle: String) -> Bool { editors.contains(where: bundle.hasPrefix) }
+    static func runsCode(_ target: Target) -> Bool { isEditor(target) || scripts.contains(target.bundle) }
+
+    static func isJetBrains(_ target: Target) -> Bool { target.bundle.hasPrefix("com.jetbrains.") || target.bundle.hasPrefix("com.google.android.studio") }
+
+    /// A palette that starts a task or a command on Return. Commands that only change the view or the text are let through.
+    static func runsTask(_ target: Target) -> Bool {
+        guard isEditor(target) else { return false }
+        let names = target.names.map(Wording.words).filter { $0.contains("run") }
+        if names.contains(where: { $0.contains("task") }) { return true }
+        return names.contains { $0.contains("command") } && !calmCommands.contains(Wording.words(target.text).first ?? "")
+    }
+    private static let calmCommands: Set<String> = ["format", "toggle", "view", "preferences", "go", "change", "fold", "unfold", "sort", "transform", "close", "split", "focus", "show", "zoom"]
+
+    static func isWriter(_ target: Target) -> Bool { writers.contains(target.bundle) }
+
+    /// Adds the next bullet or number to every new line of a list, unless the user turned that off. Tried live in Pages only.
+    static func continuesLists(_ target: Target) -> Bool { ["com.apple.iWork.Pages", "com.apple.Pages"].contains(target.bundle) && target.role != "AXTextField" }
+
+    /// What these show is the user's own document. In other apps a long text is mostly old messages or output.
+    static func showsDocuments(_ bundle: String) -> Bool {
+        writers.contains(bundle) || ["com.apple.Preview", "com.adobe.Reader", "com.adobe.Acrobat.Pro", "net.sourceforge.skim-app.skim", "com.readdle.PDFExpert-Mac", "org.libreoffice.script"].contains(bundle)
+    }
+
+    /// Everything done here can be undone. On a page only the menus of a document count.
+    static func undoes(_ target: Target) -> Bool { isWriter(target) || (target.role == "AXMenuItem" && isDocument(target)) }
+
+    /// Command-Return adds a line here, unless the box is a comment.
+    static func isWriting(_ target: Target) -> Bool {
+        if target.names.contains(where: Wording.converses) { return false }
+        if writers.contains(target.bundle) || isDocument(target) { return true }
+        return isEditor(target) && isText(target.role) && !isTerminal(target)
+    }
+
+    static func deletesItems(_ target: Target) -> Bool {
+        if isText(target.role) || target.role == "AXButton" && !isCalendar(target) { return false }
+        return collections.contains(target.bundle) || isMail(target) || isCalendar(target)
+    }
+
+    /// Return in a chat sends what is written. In mail it starts a new line or completes a name.
+    static func sendsOnReturn(_ target: Target) -> Bool {
+        // A chat can have a channel called Inbox, so a title comes after the address.
+        if chat.contains(target.bundle) || on(target, chatPages + socialPages) { return true }
+        if isMail(target) {
+            if target.names.contains(where: { Wording.mailFields.contains(Wording.plain($0)) }) { return false }
+            if target.role.isEmpty || (!isMailApp(target) && isText(target.role)) { return true }
+            if isMailApp(target) || isMailPage(target) { return false }
+        }
+        if isChat(target) || isSocial(target) { return true }
+        // An app nobody listed still says that its field holds a message. In a document or a commit that is only text.
+        return !isBrowser(target.bundle) && isText(target.role) && !writers.contains(target.bundle)
+            && target.names.contains { Wording.converses($0) && !Wording.words($0).contains("commit") }
+    }
+
+    /// Keys that only move, open or star in Gmail. Other mail sites use some of them to delete.
+    static func isHarmlessInMail(_ chord: Chord, _ target: Target) -> Bool {
+        at(target, ["mail.google.com/mail"]) && ["j", "k", "/", "c", "o", "?", "u", "n", "p", "g", "x", "s", "r", "a", "f", "z", "l", "."].contains(chord.key)
+    }
+
+    /// A switch in System Settings that opens the Mac to others or to an app.
+    static func changesAccess(_ target: Target) -> Bool {
+        guard target.bundle == "com.apple.systempreferences", ["AXCheckBox", "AXSwitch", "AXRadioButton", "AXPopUpButton"].contains(target.role) else { return false }
+        let text = Wording.fold(([target.window] + target.names).joined(separator: " "))
+        return ["privacy", "security", "sharing", "remote", "firewall", "filevault", "login", "password", "access", "find my", "vpn", "profile", "lock", "family",
+                "camera", "microphone", "recording", "input monitoring", "automation", "location services", "contacts", "calendars", "photos", "files & folders", "files and folders",
+                "developer tools", "app management", "bluetooth", "local network",
+                "gizlilik", "guvenlik", "paylasim", "paylasma", "uzaktan", "oturum", "parola", "erisim", "kamera", "mikrofon", "ekran kayd", "otomasyon", "konum", "kisiler",
+                "datenschutz", "sicherheit", "freigabe", "teilen", "entfernte", "anmelde", "bildschirmaufnahme", "zugriff", "zugang", "ortungs", "automation", "kontakte"].contains(where: text.contains)
+    }
+
+    /// A switch or a check box among the settings of the Mac, of an app or of a site.
+    static func changesSetting(_ target: Target) -> Bool {
+        guard ["AXCheckBox", "AXSwitch"].contains(target.role) else { return false }
+        if target.settings || target.bundle == "com.apple.systempreferences" { return true }
+        // Settings can also be a page or a tab of that name, such as "Account settings". A document can only be called that.
+        guard !isWriter(target) else { return false }
+        return Wording.fold(target.window).split { "–—-|·•/:".contains($0) }.map { $0.split(whereSeparator: \.isWhitespace) }.contains { part in
+            switch part.count {
+            case 1: ["settings", "preferences", "ayarlar", "tercihler", "einstellungen"].contains(part[0])
+            case 2: ["settings", "ayarlari", "einstellungen"].contains(part[1])
+            default: false
+            }
+        }
+    }
+
+    static func isAddressBar(_ target: Target) -> Bool {
+        // A page can call its own field anything, so the name counts only when the browser did not say in time where the field is.
+        isBrowser(target.bundle) && isText(target.role) && (target.outsidePage || target.page.isEmpty && (target.submits ?? "").isEmpty && target.names.contains {
+            ["address and search bar", "address and search", "smart search field", "address bar", "search or enter address", "search or enter website name",
+             "adres ve arama cubugu", "adres ve arama", "adres cubugu", "adress und suchleiste", "barra de direcciones y de busqueda"].contains(Wording.plain($0))
+        })
+    }
+
+    /// Only a field that calls itself a search in a few words counts. A chat can be named "Find My group".
+    static func isSearch(_ target: Target) -> Bool {
+        if target.role == "AXSearchField" { return true }
+        guard isText(target.role), !target.names.contains(where: Wording.converses) else { return false }
+        return target.names.contains { name in
+            let words = Wording.words(name)
+            guard let first = words.first, let last = words.last, words.count <= 8 else { return false }
+            if chat.contains(target.bundle) { return first == "search" || first == "ara" }
+            return finds.contains(first) || (words.count <= 4 && finds.contains(last))
+        }
+    }
+    private static let finds: Set<String> = ["search", "find", "ara", "arama", "filter", "jump", "suche", "suchen", "buscar", "rechercher", "cerca", "zoeken", "lookup"]
+
+    /// The page in front, without the browser's own name and profile behind it.
+    static func page(_ target: Target) -> String {
+        guard isBrowser(target.bundle) else { return "" }
+        let end = ["-", "–", "—"].lazy.compactMap { target.window.range(of: " \($0) \(target.app)", options: .backwards) }.first
+        return String(target.window[..<(end?.lowerBound ?? target.window.endIndex)]).trimmingCharacters(in: .whitespaces)
+    }
+
+    // MARK: Controls
+
+    static func isText(_ role: String) -> Bool { ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(role) }
+    static func isList(_ role: String) -> Bool { ["AXList", "AXTable", "AXOutline", "AXRow", "AXCell", "AXGrid", "AXBrowser", "AXColumn"].contains(role) }
+    static func opensMenu(_ role: String) -> Bool { ["AXMenuBarItem", "AXMenuButton", "AXPopUpButton"].contains(role) }
+    /// Roles that say nothing about what a click does.
+    static let vague: Set<String> = ["AXWebArea", "AXGroup", "AXUnknown", "AXScrollArea", "AXWindow"]
+
+    /// Controls that Space or Return presses.
+    static func pressable(_ role: String) -> Bool {
+        ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXDisclosureTriangle", "AXMenuBarItem"].contains(role)
+    }
+
+    /// Clicking these selects something or shows another view, whatever they are called.
+    static func onlySelects(_ target: Target) -> Bool {
+        if ["AXRadioButton", "AXCheckBox", "AXDockItem", "AXTab", "AXDisclosureTriangle"].contains(target.role) { return true }
+        // Apple's own apps give real buttons a button role. On the web a row can be anything.
+        guard target.bundle.hasPrefix("com.apple."), !isBrowser(target.bundle) else { return false }
+        return isList(target.role) || ["AXStaticText", "AXImage"].contains(target.role)
+    }
+}

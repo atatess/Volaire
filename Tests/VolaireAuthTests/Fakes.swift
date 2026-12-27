@@ -51,6 +51,23 @@ final class MemoryStore: SecretStore, @unchecked Sendable {
     private let lock = NSLock()
     private var values: [SecretItem: Data] = [:]
     private var fails = false
+    private var full = false
+    private var looks: [(item: SecretItem, onMain: Bool)] = []
+    private var declines = false
+
+    /// Every read of a secret, which is when macOS may ask the user.
+    var reads: [(item: SecretItem, onMain: Bool)] { lock.withLock { looks } }
+    /// The user refuses access when macOS asks.
+    var declined: Bool {
+        get { lock.withLock { declines } }
+        set { lock.withLock { declines = newValue } }
+    }
+
+    /// Reads work, writes fail, like a Keychain that locked in between.
+    var refusesWrites: Bool {
+        get { lock.withLock { full } }
+        set { lock.withLock { full = newValue } }
+    }
 
     var items: [SecretItem: Data] { lock.withLock { values } }
     var broken: Bool {
@@ -66,8 +83,18 @@ final class MemoryStore: SecretStore, @unchecked Sendable {
     }
 
     func contains(_ item: SecretItem) throws -> Bool { try access { $0[item] != nil } }
-    func read(_ item: SecretItem) throws -> Data? { try access { $0[item] } }
-    func write(_ data: Data, _ item: SecretItem) throws { try access { $0[item] = data } }
+    func read(_ item: SecretItem) throws -> Data? {
+        let refusal = lock.withLock {
+            looks.append((item, Thread.isMainThread))
+            return declines
+        }
+        if refusal { throw PlanSignInError.storageDeclined }
+        return try access { $0[item] }
+    }
+    func write(_ data: Data, _ item: SecretItem) throws {
+        if refusesWrites { throw PlanSignInError.storage }
+        try access { $0[item] = data }
+    }
     func delete(_ item: SecretItem) throws { try access { $0[item] = nil } }
 }
 
@@ -82,6 +109,11 @@ final class FakeServer {
     var accessToken = World.accessToken
     var claims: [String: Any] = [:]
     var nonce = ""
+    var refreshToken: String?
+    var omitsIDToken = false
+    var deniedCode: String?
+    /// Renewal tokens that were already used.
+    var used: Set<String> = []
     var onExchange: (@Sendable () async -> Void)?
     private(set) var exchanges: [[String: String]] = []
 
@@ -94,6 +126,12 @@ final class FakeServer {
         if let deniedWith {
             return (try! JSONSerialization.data(withJSONObject: ["error": deniedWith, "error_description": "SENSITIVE"]), tokenStatus)
         }
+        if let token = form["refresh_token"], used.contains(token) {
+            return (Data(#"{"error":{"code":"refresh_token_reused"}}"#.utf8), 400)
+        }
+        if let deniedCode {
+            return (try! JSONSerialization.data(withJSONObject: ["error": ["code": deniedCode, "message": "SENSITIVE"]]), tokenStatus)
+        }
         let now = Date().timeIntervalSince1970
         let idToken = SigningKey.shared.sign([
             "iss": OpenAI.issuer, "sub": "user", "aud": form["client_id"]!, "nonce": nonce,
@@ -104,6 +142,8 @@ final class FakeServer {
             "token_type": tokenType, "expires_in": expiresIn,
         ]
         body["scope"] = scope
+        body["refresh_token"] = refreshToken
+        if omitsIDToken { body["id_token"] = nil }
         return (try! JSONSerialization.data(withJSONObject: body), tokenStatus)
     }
 }
@@ -125,6 +165,12 @@ final class World {
     var issuedClientID: String? = World.clientID
     var stateOverride: String?
     var extraQuery = "code=synthetic-code"
+
+    /// The same Mac and account after Volaire was opened again.
+    func relaunched() -> PlanSignIn {
+        let server = server
+        return PlanSignIn(.init(store: store, open: { _ in false }, send: { await server.respond(to: $0) }))
+    }
 
     init(timeout: Duration = .seconds(20)) {
         let server = server

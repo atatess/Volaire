@@ -4,6 +4,8 @@ import Security
 enum SecretItem: String, Sendable {
     case hostID = "host-id"
     case registration
+    /// Renews access without the browser. OpenAI replaces it at every use.
+    case renewal
 }
 
 protocol SecretStore: Sendable {
@@ -56,6 +58,7 @@ struct KeychainStore: SecretStore {
         switch status {
         case errSecSuccess: return true
         case errSecItemNotFound: return false
+        case errSecUserCanceled: throw PlanSignInError.storageDeclined
         default: throw PlanSignInError.storage
         }
     }

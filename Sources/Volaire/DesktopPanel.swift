@@ -1,16 +1,17 @@
 import SwiftUI
 import VolaireAX
 
-/// One goal, its progress and its answer.
+/// The local panel: one goal, its progress and its answer, without ChatGPT.
 struct DesktopPanel: View {
     @Bindable var desktop: Desktop
-    var resized: (CGFloat) -> Void = { _ in }
     @FocusState private var editing: Bool
 
     private var session: DesktopSession { desktop.session }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            ConnectRow(studio: desktop.studio)
+            Divider()
             request
             if !desktop.screenAllowed && desktop.trusted {
                 HStack(spacing: 12) {
@@ -24,7 +25,6 @@ struct DesktopPanel: View {
                 }
                 .font(.callout).padding(.horizontal, 18).padding(.bottom, 12)
             }
-            if desktop.studio.signedIn { hosted }
             if hasActivity {
                 Divider()
                 activity
@@ -34,17 +34,8 @@ struct DesktopPanel: View {
         }
         .frame(width: QuickPanel.width)
         .fixedSize(horizontal: false, vertical: true)
-        .background(GeometryReader { area in
-            Color.clear
-                .onAppear { resized(area.size.height) }
-                .onChange(of: area.size.height) { _, height in resized(height) }
-        })
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(.regularMaterial)
-        .tint(.indigo)
         .onAppear { editing = true }
         .onChange(of: desktop.summons) { editing = true }
-        .onChange(of: desktop.studio.signedIn) { desktop.allowsHosted = false }
         .onChange(of: session.error) { _, message in announce(message ?? "") }
         .onChange(of: session.result) { _, text in announce(text) }
     }
@@ -81,24 +72,11 @@ struct DesktopPanel: View {
         .padding(.horizontal, 18).padding(.vertical, 16)
     }
 
-    private var hosted: some View {
-        Toggle(isOn: $desktop.allowsHosted) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(session.running ? "Let ChatGPT help choose links for the next request"
-                     : "Let ChatGPT help choose links for this request")
-                Text("Shares your search topic and eligible link labels from source pages. Up to 3 requests may use credits.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .toggleStyle(.checkbox).font(.callout)
-        .padding(.leading, 60).padding(.trailing, 18).padding(.bottom, 14)
-    }
-
+    private var settling: Bool { desktop.workspaceSettling && desktop.studio.active != "Connecting…" }
     private var needsAccess: Bool { !desktop.trusted }
     private var hasActivity: Bool {
         session.running || !session.status.isEmpty || !session.result.isEmpty || session.error != nil
-            || needsAccess || desktop.workspaceSettling || !desktop.keys.failures.isEmpty
+            || needsAccess || settling || !desktop.keys.failures.isEmpty
             || desktop.keys.fallback(.stop) != nil || desktop.keys.fallback(.summon) != nil
     }
 
@@ -114,17 +92,13 @@ struct DesktopPanel: View {
                     AccessHelp().padding(.leading, 24)
                 }
             }
-            if desktop.workspaceSettling {
+            if settling {
                 progress("Finishing the last workspace action…")
             } else if session.running {
                 VStack(alignment: .leading, spacing: 3) {
                     progress(session.status.isEmpty ? "Working…" : session.status)
                     if let activity = session.screenActivity {
                         Label("Viewing \(activity.app) on this Mac", systemImage: "viewfinder")
-                            .font(.caption).foregroundStyle(.secondary).padding(.leading, 24)
-                    }
-                    if desktop.usedHosted {
-                        Text("ChatGPT may help choose links for this request")
                             .font(.caption).foregroundStyle(.secondary).padding(.leading, 24)
                     }
                 }
@@ -134,8 +108,6 @@ struct DesktopPanel: View {
             }
             if let error = session.error { message(error, icon: "exclamationmark.triangle") }
             if !session.result.isEmpty { answer }
-            // Leaving the hierarchy closes it, so a new request never reopens it.
-            if !session.shared.isEmpty { ChatGPTActivity(attempts: session.shared) }
         }
         .font(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -202,47 +174,8 @@ struct DesktopPanel: View {
     }
 }
 
-/// What Volaire tried to share for this request, shown only when clicked.
-/// Each attempt is the topic followed by the link labels.
-private struct ChatGPTActivity: View {
-    let attempts: [[String]]
-    @State private var shown = false
-
-    var body: some View {
-        Button("ChatGPT activity", systemImage: "list.bullet.rectangle") { shown.toggle() }
-            .buttonStyle(.borderless).controlSize(.small)
-            .popover(isPresented: $shown, arrowEdge: .bottom) { details }
-    }
-
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Attempted ChatGPT inputs").font(.headline)
-            Text("Instructions and a random request ticket are added to these. A failed attempt may not have been sent. This list is kept in memory only.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            FittedScroll(limit: 300) {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(Array(attempts.enumerated()), id: \.offset) { number, inputs in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Attempt \(number + 1)").fontWeight(.semibold)
-                            Text(verbatim: "Topic: \(inputs.first ?? "")")
-                            ForEach(Array(inputs.dropFirst().enumerated()), id: \.offset) { index, label in
-                                Text(verbatim: "\(index + 1). \(label)")
-                            }
-                        }
-                    }
-                }
-                .textSelection(.enabled)
-            }
-        }
-        .font(.callout)
-        .padding(14)
-        .frame(width: 380)
-    }
-}
-
 /// Takes the height of its content up to `limit`, then scrolls.
-private struct FittedScroll<Content: View>: View {
+struct FittedScroll<Content: View>: View {
     let limit: CGFloat
     @ViewBuilder var content: Content
     @State private var height: CGFloat = 0

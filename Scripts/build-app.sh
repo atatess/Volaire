@@ -2,14 +2,17 @@
 # Builds dist/Volaire.app. Signs ad hoc unless a signing identity is supplied.
 set -euo pipefail
 
-usage() { echo "usage: Scripts/build-app.sh [--debug | --release] [--candidate | --versioned]"; }
+usage() { echo "usage: Scripts/build-app.sh [--debug | --release] [--candidate | --versioned | --trial]"; }
 
 configuration=debug
 output=dist
+flags=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --candidate) output=dist/candidate ;;
         --versioned) output=versioned ;;
+        # Reads requests from a file and writes a full record of the work. Never hand this build to anyone.
+        --trial) output=dist/trial; flags=(-Xswiftc -DTRIAL --scratch-path .build/trial-build) ;;
         --debug) configuration=debug ;;
         --release) configuration=release ;;
         -h | --help) usage; exit 0 ;;
@@ -27,8 +30,8 @@ if [[ "$output" == versioned ]]; then
     output="dist/${version%.*}"
 fi
 
-swift build --configuration "$configuration" --product Volaire
-bin_path="$(swift build --configuration "$configuration" --show-bin-path)"
+swift build --configuration "$configuration" --product Volaire ${flags[@]+"${flags[@]}"}
+bin_path="$(swift build --configuration "$configuration" --show-bin-path ${flags[@]+"${flags[@]}"})"
 
 # Assemble and sign in a staging directory so a failure keeps the previous app.
 mkdir -p "$root/.build"
@@ -51,7 +54,8 @@ swift -module-cache-path "$root/.build/icon-module-cache" Scripts/make-icon.swif
 iconutil --convert icns --output "$contents/Resources/AppIcon.icns" "$work/AppIcon.iconset"
 
 plutil -lint -s "$contents/Info.plist"
-codesign --force --sign "${VOLAIRE_SIGN_IDENTITY:--}" "$staging"
+# The hardened runtime keeps other programs from loading code into an app that may use the whole Mac.
+codesign --force --options runtime --sign "${VOLAIRE_SIGN_IDENTITY:--}" "$staging"
 codesign --verify --strict "$staging"
 
 app="$root/$output/Volaire.app"

@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import Observation
 import SwiftUI
 import VolaireAX
+import VolaireLive
 
 /// The regular app the user was in before Volaire. Background helpers and
 /// Volaire itself never replace it.
@@ -24,10 +25,6 @@ struct RecentApp {
 @MainActor @Observable
 final class Desktop: NSObject, NSWindowDelegate {
     var goal = ""
-    /// Permission to use ChatGPT for the next request only.
-    var allowsHosted = false
-    /// Whether the latest request was given that permission.
-    private(set) var usedHosted = false
     private(set) var recent = RecentApp()
     private(set) var workspaceOpen = false
     private(set) var trusted = true
@@ -35,24 +32,52 @@ final class Desktop: NSObject, NSWindowDelegate {
     private(set) var requestedScreen = false
     /// Changes whenever the text field should take focus.
     private(set) var summons = 0
+    /// Whether the panel has the keyboard.
+    private(set) var writing = false
     let studio: Studio
+    /// Works without ChatGPT, on this Mac only.
     let session: DesktopSession
+    /// Works on the whole desktop with ChatGPT.
+    let live: LiveSession
     let keys: HotKeys
+    @ObservationIgnored private let place: PanelPlace
     @ObservationIgnored private var panel: QuickPanel?
     @ObservationIgnored private var workspace: NSWindow?
 
-    init(studio: Studio = Studio(), keys: HotKeys = HotKeys()) {
+    init(studio: Studio = Studio(), keys: HotKeys = HotKeys(), mind: Mind? = nil) {
         self.studio = studio
         self.keys = keys
         session = DesktopSession(studio: studio)
+        let place = PanelPlace(), door = PanelDoor()
+        self.place = place
+        self.door = door
+        live = LiveSession(studio: studio, world: PanelDesk(place: place) { door.panel?.ignoresMouseEvents = $0 }, place: place, mind: mind)
         super.init()
+        live.confirming = { [weak self] on in self?.keys.enableAllow(on) }
+        live.stepAside = { [weak self] in await self?.stepAside() }
+        live.returned = { [weak self] words in
+            guard let self else { return }
+            // Whatever was typed meanwhile stays, after the words that came back.
+            goal = goal.isEmpty ? words : words + " " + goal
+        }
+        live.missed = { [weak self] in self?.summon() }
+        studio.signedOut = { [weak self] in self?.live.signedOut() }
     }
 
-    func start() {
+    /// Lets the live session reach a panel that is made later.
+    @MainActor private final class PanelDoor { weak var panel: QuickPanel? }
+    @ObservationIgnored private let door: PanelDoor
+
+    var usesLive: Bool { studio.signedIn || studio.resuming || live.running }
+    var working: Bool { live.running || session.running }
+
+    /// `older` copies of Volaire are quitting and may still be saving a renewed sign-in.
+    func start(after older: [NSRunningApplication] = []) {
         keys.pressed = { [weak self] key in
             switch key {
             case .summon: self?.summon()
             case .stop: self?.stop()
+            case .allow: self?.decide(true)
             }
         }
         keys.register()
@@ -67,12 +92,22 @@ final class Desktop: NSObject, NSWindowDelegate {
             object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.registerKeys() }
         }
+        studio.resume {
+            let turns = Int((PlanConnection.longestSettle + 3) * 20)
+            for _ in 0..<turns where older.contains(where: { !$0.isTerminated }) { try? await Task.sleep(for: .milliseconds(50)) }
+        }
         summon()
+#if TRIAL
+        Trial.start(self)
+#endif
     }
 
     func registerKeys() {
         keys.register()
-        if !keys.ready(.stop) { session.stop() }
+        if !keys.ready(.stop) {
+            live.stop()
+            session.stop()
+        }
     }
 
     func captureFront() {
@@ -104,23 +139,46 @@ final class Desktop: NSObject, NSWindowDelegate {
     var workspaceSettling: Bool { !session.running && studio.locked }
 
     var canSubmit: Bool {
-        keys.ready(.stop) && !workspaceOpen && !workspaceSettling
+        keys.ready(.stop) && !workspaceOpen && (usesLive ? trusted && screenAllowed : !workspaceSettling)
             && !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     @discardableResult
     func submit() -> Bool {
-        guard canSubmit else { return false }
-        let hosted = allowsHosted && studio.signedIn
-        allowsHosted = false
-        usedHosted = hosted
         refreshAccess()
+        guard canSubmit else { return false }
+        if usesLive {
+            let text = goal
+            goal = ""
+            // The app underneath gets the keyboard back before anything is typed into it.
+            panel?.giveBackKeys()
+            live.submit(text)
+            return true
+        }
         session.submit(goal.trimmingCharacters(in: .whitespacesAndNewlines),
-                       front: recent.current(among: WindowReader.applications()), hosted: hosted, screen: screenAllowed)
+                       front: recent.current(among: WindowReader.applications()), hosted: false, screen: screenAllowed)
         return true
     }
 
+    /// Says yes or no to the step that waits. The app underneath gets the keyboard back first.
+    func decide(_ yes: Bool, id: Int? = nil) {
+        panel?.giveBackKeys()
+        live.decide(yes, id: id)
+    }
+
+    /// Volaire can be the front app, such as right after launch. Keys would then go to it.
+    private func stepAside() async {
+        guard NSApplication.shared.isActive else { return }
+        let app = recent.current(among: WindowReader.applications()).flatMap { NSRunningApplication(processIdentifier: $0.id) }
+            ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+        guard let app else { return }
+        NSApplication.shared.yieldActivation(to: app)
+        app.activate()
+        for _ in 0..<40 where NSApplication.shared.isActive { try? await Task.sleep(for: .milliseconds(25)) }
+    }
+
     func stop() {
+        live.stop()
         session.stop()
         if workspaceOpen { studio.stop() }
     }
@@ -132,48 +190,68 @@ final class Desktop: NSObject, NSWindowDelegate {
     func summon() {
         captureFront()
         refreshAccess()
+        live.prepare()
         // Closing a busy workspace would cancel its work and dismiss its sheets.
         if workspaceOpen, studio.locked || workspace?.attachedSheet != nil { return openWorkspace() }
         workspace?.close()
         let panel = self.panel ?? makePanel()
         self.panel = panel
-        if NSApp.isHidden { NSApp.unhide(nil) }
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         panel.place()
-        // The cooperative activate() can be refused when another app is in front.
-        NSApp.activate(ignoringOtherApps: true)
+        // The panel takes the keyboard without making Volaire the front app.
         panel.makeKeyAndOrderFront(nil)
         summons += 1
     }
 
     /// Escape stops a running request first. The next press hides the panel.
     func escape() {
-        if session.running { session.stop() } else { hidePanel() }
+        if working { stop() } else { hidePanel() }
     }
 
     private func hidePanel() {
+        live.leave()
         session.leave()
-        allowsHosted = false
         panel?.orderOut(nil)
         // Hiding returns the keyboard to the app the user came from.
         if NSApp.isActive { NSApp.hide(nil) }
     }
 
     private func makePanel() -> QuickPanel {
-        let panel = QuickPanel(content: DesktopPanel(desktop: self) { [weak self] height in
-            self?.panel?.fit(height: height)
+        let panel = QuickPanel(content: PanelRoot(desktop: self) { [weak self] size in
+            self?.panel?.fit(size)
         })
+        door.panel = panel
+        panel.keys = { [weak self] on in
+            guard let self else { return }
+            writing = on
+            updatePlace()
+            live.hold(on)
+            // The user may come straight from System Settings.
+            if on { refreshAccess() }
+        }
+        panel.busy = { [weak self] in self?.live.running == true }
         panel.escape = { [weak self] in self?.escape() }
         panel.submit = { [weak self] in self?.submit() }
         panel.delegate = self
         return panel
     }
 
+    private func updatePlace() {
+        guard let panel, panel.isVisible, let main = NSScreen.screens.first else { return place.update(frame: .null, key: false) }
+        let frame = panel.frame
+        place.update(frame: CGRect(x: frame.minX, y: main.frame.maxY - frame.maxY, width: frame.width, height: frame.height),
+                     key: panel.isKeyWindow)
+    }
+
+    func windowDidMove(_ notification: Notification) { updatePlace() }
+    func windowDidResize(_ notification: Notification) { updatePlace() }
+
     // MARK: Workspace
 
     func openWorkspace() {
         if !workspaceOpen {
+            live.leave()
             session.leave()
-            allowsHosted = false
             panel?.orderOut(nil)
             workspace = makeWorkspace()
             workspaceOpen = true
@@ -204,7 +282,7 @@ final class Desktop: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard sender === panel else { return true }
-        if session.running { session.stop() }
+        if working { stop() }
         hidePanel()
         return false
     }
@@ -219,6 +297,7 @@ final class Desktop: NSObject, NSWindowDelegate {
     }
 
     func quit() {
+        live.leave()
         session.stop()
         studio.stop()
     }
@@ -241,15 +320,49 @@ private struct WorkspaceRoot: View {
     }
 }
 
+/// Shows the live panel, or the local one until ChatGPT is connected.
+private struct PanelRoot: View {
+    let desktop: Desktop
+    let resized: (CGSize) -> Void
+
+    var body: some View {
+        Group {
+            if desktop.usesLive { LivePanel(desktop: desktop) } else { DesktopPanel(desktop: desktop) }
+        }
+        .background(GeometryReader { area in
+            Color.clear
+                .onAppear { resized(area.size) }
+                .onChange(of: area.size) { _, size in resized(size) }
+        })
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(.regularMaterial)
+        .tint(.indigo)
+        // macOS asks its last question about the screen at the first picture. Better now than during a task.
+        .onChange(of: desktop.studio.signedIn) { _, on in if on { desktop.live.prepare() } }
+    }
+}
+
+/// Buttons in the panel work on the first click, even while another app has the keyboard.
+private final class PanelContent<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// While Volaire works in another app, a click on a button must not take the keyboard from it.
+    override var needsPanelToBecomeKey: Bool { (window as? QuickPanel)?.busy?() != true }
+}
+
 /// A floating window that stays in view while Volaire works in other apps.
 final class QuickPanel: NSPanel {
     static let width: CGFloat = 600
     var escape: (() -> Void)?
     var submit: (() -> Void)?
+    /// Called when the panel gets or loses the keyboard.
+    var keys: ((Bool) -> Void)?
+    /// Whether Volaire is working in another app right now.
+    var busy: (() -> Bool)?
+    private var refusesKeys = false
 
     init(content: some View) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 120),
-                   styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: true)
+                   styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: true)
         title = "Volaire"
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
@@ -258,6 +371,7 @@ final class QuickPanel: NSPanel {
         }
         level = .floating
         hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
         isReleasedWhenClosed = false
         isRestorable = false
         isMovableByWindowBackground = true
@@ -265,13 +379,35 @@ final class QuickPanel: NSPanel {
         backgroundColor = .clear
         animationBehavior = .utilityWindow
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let host = NSHostingView(rootView: content)
+        let host = PanelContent(rootView: content)
         host.sizingOptions = []
         host.safeAreaRegions = []
         contentView = host
     }
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { !refusesKeys }
+
+    override func becomeKey() {
+        super.becomeKey()
+        keys?(true)
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        keys?(false)
+    }
+
+    /// Hands the keyboard to the app underneath and stays in view.
+    func giveBackKeys() {
+        guard isKeyWindow else { return }
+        let animation = animationBehavior
+        animationBehavior = .none
+        refusesKeys = true
+        orderOut(nil)
+        orderFrontRegardless()
+        refusesKeys = false
+        animationBehavior = animation
+    }
 
     enum KeyAction { case escape, submit, consume, forward }
 
@@ -287,6 +423,8 @@ final class QuickPanel: NSPanel {
     /// A wrapping text field can interpret Return as a line break. Route
     /// only a plain Return in its editor, respecting input method composition.
     override func sendEvent(_ event: NSEvent) {
+        // Keys that Volaire pressed for another app never belong in its own panel.
+        if [.keyDown, .keyUp].contains(event.type), let source = event.cgEvent, UserWatch.isOwn(source) { return }
         if event.type == .keyDown {
             let composing = (firstResponder as? any NSTextInputClient)?.hasMarkedText() == true
             let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
@@ -312,11 +450,11 @@ final class QuickPanel: NSPanel {
     }
     private var placed = false
 
-    /// Grows downward so the text field stays under the user's eyes.
-    func fit(height: CGFloat) {
-        let height = height.rounded(.up)
-        guard height > 0, height != frame.height else { return }
-        var next = NSRect(x: frame.minX, y: frame.maxY - height, width: Self.width, height: height)
+    /// Grows downward and stays centered, so the text stays under the user's eyes.
+    func fit(_ size: CGSize) {
+        let (width, height) = (size.width.rounded(.up), size.height.rounded(.up))
+        guard width > 0, height > 0, CGSize(width: width, height: height) != frame.size else { return }
+        var next = NSRect(x: (frame.midX - width / 2).rounded(), y: frame.maxY - height, width: width, height: height)
         if let area = screen?.visibleFrame, next.minY < area.minY { next.origin.y = min(area.minY, area.maxY - height) }
         setFrame(next, display: true)
     }

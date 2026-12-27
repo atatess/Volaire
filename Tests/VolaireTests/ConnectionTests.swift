@@ -18,6 +18,26 @@ final class FictionalPlan: PlanConnecting {
     var disconnects = 0
     var prompts: [String] = []
     var models: [String] = []
+    var renewable = false
+    /// What a renewal returns, in order. Nil asks for a new sign-in.
+    var renewals: [Result<Date?, PlanSignInError>] = []
+    var renewed = 0
+    var session = 0
+    var ended: (@MainActor () -> Void)?
+    var deletionFails = false
+    /// Runs while a model request is under way.
+    var during: (() -> Void)?
+
+    func renew() async throws -> Date? {
+        renewed += 1
+        let next = renewals.isEmpty ? .success(nil) : renewals.removeFirst()
+        guard let expiry = try next.get() else { renewable = false; return nil }
+        expiresAt = expiry
+        return expiry
+    }
+
+    func resume() async throws -> [PlanModel]? { try await renew() == nil ? nil : catalog }
+    func live(after refused: LiveClient?) async throws -> LiveClient { throw ConnectionError.expired }
 
     func connect() async throws -> [PlanModel] {
         connections += 1
@@ -29,6 +49,7 @@ final class FictionalPlan: PlanConnecting {
         prompts.append(input)
         models.append(model)
         if pause { await withCheckedContinuation { gate = $0 } }
+        during?()
         if let failure { throw failure }
         if let answer { return try answer(input) }
         return try Self.reply(input, choice: 2, verb: "replace", text: "Paper Lantern Basics")
@@ -42,8 +63,14 @@ final class FictionalPlan: PlanConnecting {
         return String(decoding: data, as: UTF8.self)
     }
 
-    func disconnect() { disconnects += 1; expiresAt = nil }
-    func forget() throws { disconnect() }
+    func disconnect() throws {
+        disconnects += 1
+        session += 1
+        expiresAt = nil
+        if deletionFails { throw PlanSignInError.storage }
+        renewable = false
+    }
+    func forget() throws { try disconnect() }
 }
 
 @MainActor @Suite(.timeLimit(.minutes(1))) struct ConnectionTests {
@@ -230,5 +257,141 @@ final class FictionalPlan: PlanConnecting {
         #expect(scene.probeTime == nil && !scene.signedIn)
         #expect(scene.error == ConnectionError.expired.localizedDescription)
         #expect(plan.prompts.count == 1)
+    }
+
+    // MARK: Staying connected
+
+    @Test func aSavedSignInComesBackWithoutTheBrowser() async throws {
+        let plan = FictionalPlan()
+        plan.renewable = true
+        plan.renewals = [.failure(.network), .success(Date().addingTimeInterval(3600))]
+        let scene = Studio(connection: plan)
+        scene.resume()
+        #expect(scene.resuming)
+        #expect(!scene.locked)
+        await scene.resumed()
+        // The first try failed, which nobody has to wait out. Asking again starts the next one at once.
+        #expect(scene.resuming && scene.signInIssue == PlanSignInError.network.localizedDescription)
+        await scene.resumed()
+        #expect(scene.signedIn && scene.signInIssue == nil && scene.error == nil)
+        #expect(!scene.resuming)
+        #expect(plan.connections == 0)
+        #expect(plan.renewed == 2)
+    }
+
+    @Test func aRefusedReconnectLeavesASignedOutApp() async throws {
+        let plan = FictionalPlan()
+        plan.renewable = true
+        let scene = Studio(connection: plan)
+        scene.resume()
+        await scene.resumed()
+        #expect(!scene.signedIn)
+        #expect(!scene.resuming)
+        #expect(scene.signInIssue == ConnectionError.expired.localizedDescription)
+    }
+
+    @Test func nothingSavedMeansNoReconnect() {
+        let plan = FictionalPlan()
+        let scene = Studio(connection: plan)
+        scene.resume()
+        #expect(!scene.resuming)
+        #expect(plan.renewed == 0)
+    }
+
+    @Test func accessIsRenewedBeforeItEnds() async throws {
+        let plan = FictionalPlan()
+        plan.renewable = true
+        plan.expiresAt = Date().addingTimeInterval(0.4)
+        plan.renewals = [.success(Date().addingTimeInterval(3600))]
+        let scene = try await connected(plan)
+        while plan.renewed == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(scene.signedIn)
+        #expect(plan.renewed == 1)
+        #expect(plan.disconnects == 0)
+    }
+
+    @Test func aRequestAfterSleepRenewsFirst() async throws {
+        let plan = FictionalPlan()
+        plan.renewable = true
+        let scene = try await connected(plan)
+        plan.expiresAt = Date().addingTimeInterval(-5)
+        plan.renewals = [.success(Date().addingTimeInterval(3600))]
+        plan.answer = { _ in "ok" }
+        #expect(try await scene.windowResponse("hello", model: scene.model) == "ok")
+        #expect(scene.signedIn)
+        #expect(plan.renewed == 1)
+    }
+
+    @Test func aRenewalDuringARequestKeepsTheAnswer() async throws {
+        let plan = FictionalPlan()
+        let scene = try await connected(plan)
+        plan.answer = { _ in "ok" }
+        plan.during = { plan.expiresAt = Date().addingTimeInterval(3600) }
+        #expect(try await scene.windowResponse("hello", model: scene.model) == "ok")
+        #expect(scene.signedIn)
+        // The old access may have ended before the answer came.
+        plan.expiresAt = Date().addingTimeInterval(0.05)
+        plan.during = { Thread.sleep(forTimeInterval: 0.06); plan.expiresAt = Date().addingTimeInterval(3600) }
+        #expect(try await scene.windowResponse("hello", model: scene.model) == "ok")
+        #expect(scene.signedIn)
+    }
+
+    @Test func aRenewalThatMayPassLaterNeverSignsOut() async throws {
+        let plan = FictionalPlan()
+        plan.renewable = true
+        plan.renewals = [.failure(.exchangeFailed), .failure(.storage), .success(Date().addingTimeInterval(3600))]
+        for error in [PlanSignInError.exchangeFailed, .storage, .network, .serverError] { #expect(PlanConnection.canRetry(error)) }
+        plan.renewals.removeFirst()
+        let scene = Studio(connection: plan)
+        scene.resume()
+        await scene.resumed()
+        await scene.resumed()
+        #expect(scene.signedIn && plan.renewed == 2 && plan.disconnects == 0)
+    }
+
+    @Test func aFailedSignInKeepsTheEarlierOne() async throws {
+        let plan = FictionalPlan()
+        plan.renewable = true
+        plan.expiresAt = nil
+        plan.renewals = [.success(Date().addingTimeInterval(3600))]
+        plan.failure = .network
+        let scene = Studio(connection: plan)
+        scene.signIn()
+        try await settle(scene)
+        #expect(plan.disconnects == 0)
+        await scene.resumed()
+        #expect(scene.signedIn)
+        #expect(plan.connections == 1 && plan.renewed == 1)
+    }
+
+    @Test func revokedAccessEndsTheSessionEverywhere() async throws {
+        let plan = FictionalPlan()
+        let scene = try await connected(plan)
+        var ends = 0
+        scene.signedOut = { ends += 1 }
+        plan.ended?()
+        #expect(!scene.signedIn && ends == 1)
+        #expect(scene.error == ConnectionError.expired.localizedDescription)
+    }
+
+    @Test func aSignOutThatCouldNotDeleteTheKeySaysSo() async throws {
+        let plan = FictionalPlan()
+        let scene = try await connected(plan)
+        plan.deletionFails = true
+        scene.disconnect()
+        #expect(!scene.signedIn)
+        #expect(scene.error?.contains("could not delete the saved sign-in") == true)
+    }
+
+    @Test func signingOutFromThePanelWorksDuringAnything() async throws {
+        let plan = FictionalPlan()
+        let scene = try await connected(plan)
+        scene.reviewConnectionTest()
+        #expect(scene.locked)
+        scene.disconnect()
+        #expect(scene.signedIn)
+        scene.signOut()
+        #expect(!scene.signedIn && !scene.locked)
     }
 }

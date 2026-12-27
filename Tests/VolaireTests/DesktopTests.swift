@@ -7,7 +7,7 @@ import VolaireAX
     var pressed: ((HotKey) -> Void)?
     /// Refused combinations by label, such as "⌥⇧.".
     var refused: [String: OSStatus] = [:]
-    var codes: [HotKey: UInt32] = [.summon: 49, .stop: 47]
+    var codes: [HotKey: UInt32] = [.summon: 49, .stop: 47, .allow: 36]
     private(set) var calls: [String] = []
 
     func take(_ labels: String...) {
@@ -70,6 +70,33 @@ import VolaireAX
         #expect(system.calls == ["+⌥⇧Space 49", "+⌥⇧. 47", "+⌃⌥⇧. 47", "+⌥⇧. 47"])
     }
 
+    @Test func theUsualCombinationReturnsWhenAnotherCopyCloses() {
+        let system = FakeKeys()
+        system.take("⌥⇧.", "⌥⇧Space")
+        let keys = HotKeys(system: system)
+        keys.register()
+        #expect(keys.label(.stop) == "⌃⌥⇧.")
+        system.take()
+        keys.registerAgain()
+        #expect(keys.label(.stop) == "⌥⇧.")
+        #expect(keys.label(.summon) == "⌥⇧Space")
+        #expect(keys.fallback(.stop) == nil)
+    }
+
+    @Test func allowIsRegisteredOnlyWhileAStepWaits() {
+        let system = FakeKeys()
+        let keys = HotKeys(system: system)
+        keys.register()
+        #expect(!keys.ready(.allow))
+        keys.enableAllow(true)
+        #expect(keys.label(.allow) == "⌥⇧↩")
+        keys.enableAllow(false)
+        #expect(!keys.ready(.allow))
+        #expect(system.calls.last == "-allow")
+        keys.enableAllow(false)
+        #expect(system.calls.count == 4)
+    }
+
     @Test func onlyAConflictTriesAnotherCombination() {
         let system = FakeKeys()
         system.refused = ["⌥⇧.": -50]
@@ -129,11 +156,9 @@ import VolaireAX
         let desktop = Desktop(studio: Studio(), keys: HotKeys(system: system))
         desktop.keys.register()
         desktop.goal = "Find the refund window"
-        desktop.allowsHosted = true
         #expect(!desktop.submit())
         #expect(!desktop.session.running)
         #expect(desktop.goal == "Find the refund window")
-        #expect(desktop.allowsHosted)
     }
 
     @Test func theFallbackStopAllowsARequest() {

@@ -36,13 +36,48 @@ struct VolaireApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+#if TRIAL
+    let desktop = Desktop(studio: Trial.studio, mind: Trial.mind)
+#else
     let desktop = Desktop()
+#endif
 
-    func applicationWillFinishLaunching(_ notification: Notification) { desktop.captureFront() }
-    func applicationDidFinishLaunching(_ notification: Notification) { desktop.start() }
+    private var older: [NSRunningApplication] = []
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        desktop.captureFront()
+        closeOlderCopies()
+    }
+    func applicationDidFinishLaunching(_ notification: Notification) { desktop.start(after: older) }
     func applicationDidBecomeActive(_ notification: Notification) { desktop.refreshAccess() }
     func applicationWillTerminate(_ notification: Notification) { desktop.quit() }
+
+    /// Quitting while OpenAI replaces the saved sign-in would lose it.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let connection = desktop.studio.connection
+        guard connection.settling else { return .terminateNow }
+        desktop.stop()
+        Task {
+            await connection.settle()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Two copies would fight over the shortcuts and the saved sign-in, so the newest one stays.
+    private func closeOlderCopies() {
+        guard let id = Bundle.main.bundleIdentifier else { return }
+        older = NSRunningApplication.runningApplications(withBundleIdentifier: id).filter { $0 != .current }
+        for copy in older { copy.terminate() }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard app?.bundleIdentifier == id else { return }
+            MainActor.assumeIsolated { self?.desktop.keys.registerAgain() }
+        }
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if desktop.workspaceOpen { desktop.openWorkspace() } else { desktop.summon() }

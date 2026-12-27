@@ -1,6 +1,6 @@
-# Volaire 0.9.0
+# Volaire 0.10.2
 
-It watches the window it works in, on your Mac, and checks visual controls before it presses them. Typed requests only.
+One loop for the whole desktop: the model sees the screen and decides the next steps, Volaire acts and checks them. Typed requests only.
 
 This is an old version, kept to show how Volaire grew. **[Use the newest one](https://github.com/atatess/Volaire)**, which also fixes known problems of this one.
 

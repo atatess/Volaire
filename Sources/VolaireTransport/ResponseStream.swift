@@ -158,6 +158,24 @@ struct ResponseReducer {
 struct ServerError: Decodable {
     let code: String?
     let param: String?
+
+    init(code: String?, param: String?) {
+        self.code = code
+        self.param = param
+    }
+
+    private enum Key: CodingKey { case code, param, message }
+
+    /// Some refusals name the field only in a sentence, such as "Unsupported service_tier: fast"
+    /// or "Unsupported parameter: stream_id". Only that field name is kept, never the sentence.
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: Key.self)
+        code = try? values.decodeIfPresent(String.self, forKey: .code)
+        let named = try? values.decodeIfPresent(String.self, forKey: .param)
+        let message = (try? values.decodeIfPresent(String.self, forKey: .message)) ?? ""
+        param = named ?? message.wholeMatch(of: /(?:Unsupported|Unknown) parameter: '?([a-z_.]{2,40})'?\.?/).map { String($0.1) }
+            ?? message.wholeMatch(of: /Unsupported ([a-z_.]{2,40})(?::.*)?/).map { String($0.1) }
+    }
 }
 
 /// Keeps server-supplied identifiers only when they cannot carry prose or a credential.

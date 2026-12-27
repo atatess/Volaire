@@ -1,0 +1,236 @@
+#if TRIAL
+import AppKit
+import CoreGraphics
+import Foundation
+import VolaireLive
+import VolaireTransport
+import os
+
+/// Runs written requests one after another and records every step with its time.
+/// Exists only in measurement builds, because it lets a file command the whole Mac.
+///
+/// `open -n Volaire.app --args --trial plan.json`
+@MainActor
+enum Trial {
+    struct Plan: Decodable {
+        struct Later: Decodable {
+            /// Seconds after the request, or after the first step if `acted` is set.
+            var after: Double
+            var acted: Bool?
+            /// New words. None means Stop.
+            var say: String?
+        }
+        struct Task: Decodable {
+            var name: String
+            var request: String
+            /// Seconds before it is stopped.
+            var limit: Double?
+            /// Run before the request, such as opening a page. Not timed.
+            var open: [String]?
+            /// A practice program and its arguments. It is closed after the task.
+            var fixture: [String]?
+            var settle: Double?
+            /// Answers steps that wait for the user. No answer means no.
+            var allow: Bool?
+            /// What the user says or does while it works.
+            var later: [Later]?
+        }
+        /// A folder of request bodies to time, `CASE.TURN.json`, in place of tasks.
+        var bench: String?
+        var out: String
+        var setup: LiveSetup?
+        var tasks: [Task]
+        /// Fixed replies in place of ChatGPT, to test the app without a sign-in.
+        var replies: [String]?
+        /// Seconds the user must have been away from the mouse and keyboard before each task.
+        var idle: Double?
+        /// Seconds between tasks, for looking at the outcome.
+        var rest: Double?
+    }
+
+    nonisolated static let plan: Plan? = {
+        let arguments = CommandLine.arguments
+        guard let at = arguments.firstIndex(of: "--trial"), arguments.count > at + 1,
+              let data = FileManager.default.contents(atPath: arguments[at + 1]) else { return nil }
+        do { return try JSONDecoder().decode(Plan.self, from: data) } catch {
+            print("trial: \(error)")
+            exit(64)
+        }
+    }()
+
+    static var studio: Studio { plan?.replies == nil ? Studio() : Studio(connection: Scripted()) }
+
+    static var mind: Mind? {
+        guard let replies = plan?.replies else { return nil }
+        let left = OSAllocatedUnfairLock(initialState: replies)
+        return { _ in
+            let reply = left.withLock { $0.isEmpty ? "done nothing left" : $0.removeFirst() }
+            return AsyncThrowingStream { sink in
+                sink.yield(.call(id: UUID().uuidString))
+                sink.yield(.commands(reply))
+                sink.yield(.finished(LiveUsage()))
+                sink.finish()
+            }
+        }
+    }
+
+    private final class Scripted: PlanConnecting {
+        let expiresAt: Date? = Date().addingTimeInterval(3000)
+        let renewable = true
+        let session = 0
+        var ended: (@MainActor () -> Void)?
+        func connect() async throws -> [PlanModel] { [PlanModel(id: "gpt-0-terra", name: "Script")] }
+        func resume() async throws -> [PlanModel]? { try await connect() }
+        func renew() async throws -> Date? { expiresAt }
+        func live(after refused: LiveClient?) async throws -> LiveClient { throw ConnectionError.expired }
+        func complete(model: String, input: String) async throws -> String { throw ConnectionError.expired }
+        func disconnect() {}
+        func forget() throws {}
+    }
+
+    nonisolated static func log(_ kind: String, _ text: String) {
+        guard let plan else { return }
+        let entry: [String: Any] = ["t": (CACurrentMediaTime() * 1000).rounded() / 1000, "kind": kind, "text": text]
+        guard var line = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]) else { return }
+        line.append(10)
+        lock.withLock {
+            if !FileManager.default.fileExists(atPath: plan.out) { FileManager.default.createFile(atPath: plan.out, contents: nil) }
+            guard let file = FileHandle(forWritingAtPath: plan.out) else { return }
+            defer { try? file.close() }
+            _ = try? file.seekToEnd()
+            try? file.write(contentsOf: line)
+        }
+    }
+    nonisolated private static let lock = NSLock()
+    /// The user touched the Mac during a task. Measuring must never compete with them.
+    nonisolated private static let interrupted = OSAllocatedUnfairLock(initialState: false)
+
+    static func start(_ desktop: Desktop) {
+        guard let plan else { return }
+        desktop.live.trace = { kind, text in
+            log(kind, text)
+            if kind == "takeover" { interrupted.withLock { $0 = true } }
+        }
+        LiveDebug.heard = { log("server", $0) }
+        witnessNews { log("news", $0.count > 12 ? "\($0.count) squares" : $0.joined(separator: " ")) }
+        Task {
+            await run(plan, desktop)
+            NSApp.terminate(nil)
+        }
+    }
+
+    private static func run(_ plan: Plan, _ desktop: Desktop) async {
+        await desktop.studio.resumed()
+        guard desktop.studio.signedIn else { return log("abort", "not signed in") }
+        log("models", desktop.studio.models.map(\.id).joined(separator: " "))
+        if let folder = plan.bench { return await bench(folder, desktop.studio.connection) }
+        guard desktop.trusted, desktop.screenAllowed else { return log("abort", "missing permission") }
+        let live = desktop.live
+        var ended: Double?
+        for task in plan.tasks {
+            // Between two tasks it is enough that nobody touched the Mac since the last one.
+            let untouched = ended.map { sinceTouch() > CACurrentMediaTime() - $0 - 0.2 } ?? false
+            if !untouched, !(await userIsAway(plan.idle ?? 5)) { return log("abort", "the user is using the Mac") }
+            for item in task.open ?? [] {
+                guard let url = URL(string: item).flatMap({ $0.scheme == nil ? nil : $0 }) ?? Optional(URL(fileURLWithPath: item)) else { continue }
+                NSWorkspace.shared.open(url)
+            }
+            var fixture: Process?
+            if let command = task.fixture, let path = command.first {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: path)
+                process.arguments = Array(command.dropFirst())
+                do { try process.run() } catch { return log("abort", "no fixture") }
+                fixture = process
+            }
+            defer { fixture?.terminate() }
+            try? await pause(task.settle ?? 1.5)
+            log("task", task.name)
+            desktop.summon()
+            try? await pause(0.4)
+            desktop.goal = task.request
+            let began = CACurrentMediaTime()
+            guard desktop.submit() else { log("abort", "not accepted"); return }
+            var later = task.later ?? []
+            var acted: Double?
+            while live.running {
+                if acted == nil, live.meter.actions > 0 { acted = CACurrentMediaTime() }
+                if let next = later.first, let start = next.acted == true ? acted : began, CACurrentMediaTime() - start > next.after {
+                    later.removeFirst()
+                    log("later", next.say ?? "stop")
+                    if let words = next.say {
+                        desktop.goal = words
+                        if !desktop.submit() { log("abort", "correction not accepted") }
+                    } else { live.stop() }
+                }
+                if interrupted.withLock({ $0 }) {
+                    live.stop()
+                    return log("abort", "the user is using the Mac")
+                }
+                if case .confirming(let question, let id) = live.phase {
+                    log("asked", question)
+                    try? await pause(0.6)
+                    desktop.decide(task.allow ?? false, id: id)
+                }
+                if CACurrentMediaTime() - began > (task.limit ?? 60) {
+                    log("limit", "")
+                    live.stop()
+                }
+                try? await pause(0.02)
+            }
+            let meter = live.meter
+            let result: [String: Any] = [
+                "name": task.name, "phase": "\(live.phase)", "message": live.message, "seconds": CACurrentMediaTime() - began,
+                "requests": meter.requests, "actions": meter.actions, "input": meter.input, "cached": meter.cached,
+                "output": meter.output, "first": meter.firstAction ?? -1,
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) {
+                log("result", String(decoding: data, as: UTF8.self))
+            }
+            ended = CACurrentMediaTime()
+            // Give a stopped pilot time to say its last word, then start the next task fresh.
+            try? await pause(plan.rest ?? 0.6)
+            await live.startFresh()
+        }
+        log("end", "")
+    }
+
+    /// Times raw requests. Uses no mouse and no screen.
+    private static func bench(_ folder: String, _ connection: any PlanConnecting) async {
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
+        var cases: [(String, [Data])] = []
+        for file in files {
+            let name = String(file.split(separator: ".")[0])
+            guard let data = FileManager.default.contents(atPath: folder + "/" + file) else { continue }
+            if cases.last?.0 == name { cases[cases.count - 1].1.append(data) } else { cases.append((name, [data])) }
+        }
+        for (name, bodies) in cases {
+            do {
+                for (turn, result) in try await connection.live(after: nil).raw(bodies).enumerated() {
+                    var row: [String: Any] = result
+                    row["case"] = name
+                    row["turn"] = turn
+                    if let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) { log("bench", String(decoding: data, as: UTF8.self)) }
+                }
+            } catch { log("bench", "{\"case\":\"\(name)\",\"error\":\"\(error.localizedDescription)\"}") }
+        }
+        log("end", "")
+    }
+
+    private static func pause(_ seconds: Double) async throws { try await _Concurrency.Task.sleep(for: .seconds(seconds)) }
+
+    /// Waits up to four minutes for the user to leave the Mac alone.
+    private static func userIsAway(_ seconds: Double) async -> Bool {
+        for _ in 0..<240 {
+            if sinceTouch() > seconds { return true }
+            try? await pause(1)
+        }
+        return false
+    }
+
+    private static func sinceTouch() -> Double {
+        let kinds: [CGEventType] = [.mouseMoved, .leftMouseDown, .keyDown, .scrollWheel]
+        return kinds.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0
+    }
+}
+#endif

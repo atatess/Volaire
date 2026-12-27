@@ -19,11 +19,11 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.9.0</string>
+    <string>0.10.2</string>
     <key>CFBundleVersion</key>
-    <string>12</string>
+    <string>15</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Volaire reads the window you ask about during a task. Screen images stay on this Mac.</string>
+    <string>Volaire looks at your screen to do what you ask. While it works on a request, ChatGPT receives pictures of the whole screen.</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

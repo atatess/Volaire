@@ -96,17 +96,19 @@ public enum PlanClient {
     }
 
     private static func request(_ url: String, token: String, settings: Settings) throws -> URLRequest {
-        // Printable ASCII only, so a token cannot add headers.
-        guard !token.isEmpty, token.utf8.count <= 16 << 10,
-              token.utf8.allSatisfy({ 0x21...0x7E ~= $0 }),
-              let url = URL(string: url) else { throw PlanError.invalidArgument }
+        guard isToken(token), let url = URL(string: url) else { throw PlanError.invalidArgument }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
                                  timeoutInterval: settings.idleTimeout)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return request
     }
 
-    private static func isModelName(_ name: String) -> Bool {
+    /// Printable ASCII only, so a token cannot add headers.
+    static func isToken(_ token: String) -> Bool {
+        !token.isEmpty && token.utf8.count <= 16 << 10 && token.utf8.allSatisfy { 0x21...0x7E ~= $0 }
+    }
+
+    static func isModelName(_ name: String) -> Bool {
         !name.isEmpty && name.utf8.count <= 256 && name.utf8.allSatisfy { 0x21...0x7E ~= $0 }
     }
 

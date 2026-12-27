@@ -43,10 +43,12 @@ struct Account: View {
             Section("ChatGPT subscription") {
                 if studio.signedIn {
                     LabeledContent("ChatGPT plan", value: studio.probeTime == nil ? "Connected · untested" : "Connected · test passed")
-                    Picker("Model", selection: $studio.model) {
+                    Picker("Model for Apps and Studio", selection: $studio.model) {
                         ForEach(studio.models) { option in Text(verbatim: option.name).tag(option.id) }
                     }
-                    if let expires = studio.sessionExpiry {
+                    if studio.staysConnected {
+                        LabeledContent("Sign-in", value: "Renews by itself")
+                    } else if let expires = studio.sessionExpiry {
                         LabeledContent("Session ends", value: expires.formatted(date: .abbreviated, time: .shortened))
                     }
                     HStack {
@@ -62,19 +64,22 @@ struct Account: View {
                         .foregroundStyle(.secondary)
                     Button("Sign out", action: studio.disconnect)
                 } else if studio.catalogPending {
-                    Text("Sign-in succeeded. The model list could not load. Retry before the session expires or sign out.")
+                    Text("Sign-in succeeded. The model list could not load. Try again, or sign out.")
                     HStack {
                         Button("Retry models", action: studio.signIn).buttonStyle(.borderedProminent)
                         Button("Sign out", action: studio.disconnect)
                     }
                 } else {
-                    Text("Connect your ChatGPT plan to use its models in Apps and Studio. You’ll review each request before it leaves this Mac.")
+                    Text("Connect your ChatGPT plan so Volaire can work in every app from its panel. Apps and Studio can use it too, one reviewed request at a time.")
                     Button("Continue with ChatGPT", action: studio.signIn)
                         .buttonStyle(.borderedProminent).controlSize(.large)
+                    if studio.resuming {
+                        Label("Reconnecting to your last sign-in…", systemImage: "arrow.clockwise").foregroundStyle(.secondary)
+                    }
                     if studio.active == "Connecting…" {
                         Label("Complete sign-in and allow plan use in your browser. Then return here while Volaire checks your models.", systemImage: "safari")
                     } else {
-                        Text("Select your account and allow Volaire to use your ChatGPT plan. Volaire keeps its registration on this Mac. Sign in again after quitting or when the session expires.")
+                        Text("Select your account and allow Volaire to use your ChatGPT plan. Volaire stays signed in until you sign out. The sign-in is kept in this Mac’s Keychain.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -87,11 +92,12 @@ struct Account: View {
                     }
             }
             Section("Plan usage and credits") {
-                Text("Review each request before sending. You can allow credit use, or confirm you’ve disabled it in ChatGPT. Volaire cannot see your balance, change your limits or buy credits. Check automatic top-ups in ChatGPT. No API key is used.")
+                Text("A request in the panel uses your plan for as long as it runs, up to 150 replies or 30 minutes before Volaire asks to go on. In Apps and Studio you review each request before sending. You can allow credit use, or confirm you’ve disabled it in ChatGPT. Volaire cannot see your balance, change your limits or buy credits. Check automatic top-ups in ChatGPT. No API key is used.")
                 UsageLink()
             }
             Section("What leaves this Mac") {
-                Text("Review the exact text before every model request. Apps includes your goal, evidence, reviewed control labels, switch states and any completed steps you select. Row labels can contain text from the app. Studio includes your instruction, source text and slide fields. Audio and screenshots stay on this Mac.")
+                Text("While a request from the panel runs, ChatGPT receives pictures of everything on all your displays, the names of the front app and window, and your words. That includes messages, documents and anything else in view. Volaire leaves out its own windows. When nothing runs, no pictures are sent. Volaire does not save them.")
+                Text("In Apps and Studio you review the exact text before every model request. Apps includes your goal, evidence, reviewed control labels, switch states and any completed steps you select. Row labels can contain text from the app. Studio includes your instruction, source text and slide fields. Those two never send pictures. Volaire does not record audio.")
                 Text("Offline mode drafts from your source on this Mac, runs fixed samples and makes direct field edits. Read visible text, Get selection and Inspector read only the apps you choose. Transfer can copy a passage into another app after your review. Send to writes to a new Keynote or TextEdit document only after you review the changes.")
                     .foregroundStyle(.secondary)
             }
@@ -103,7 +109,7 @@ struct Account: View {
         .alert("ChatGPT plan connected", isPresented: $showWelcome) {
             Button("Continue") { didExplainPlanUsage = true }
         } message: {
-            Text("Eligible requests in Apps and Studio use your ChatGPT plan. Check credit limits in Manage usage before sending anything.")
+            Text("A request in the panel sends ChatGPT pictures of your whole screen until it is finished. Nothing is sent before you ask for something. Requests use your ChatGPT plan, so check its limits and credits in Manage usage.")
         }
         .disabled(studio.locked)
         .frame(maxWidth: 680, maxHeight: .infinity)

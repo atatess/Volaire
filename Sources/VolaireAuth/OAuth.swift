@@ -11,8 +11,21 @@ enum OpenAI {
     /// Entry point for a first registration. Never saved or used for a code exchange.
     static let registrationClientID = "dynamic_agent_client"
     static let planScopes: Set<String> = ["resource.invoke", "chatgpt.tokens.use.direct"]
-    /// `offline_access` is left out on purpose: without it there is no refresh token to protect.
-    static let requestedScope = "openid profile email resource.invoke chatgpt.tokens.use.direct"
+    /// `offline_access` returns a renewal token, so an hour of access does not end in a new sign-in.
+    static let requestedScope = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+
+    static func renewalRequest(token: String, clientID: String) -> URLRequest {
+        form([("grant_type", "refresh_token"), ("client_id", clientID), ("refresh_token", token), ("resource", resource)])
+    }
+
+    static func form(_ fields: [(String, String)]) -> URLRequest {
+        var request = URLRequest(url: token)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = Data(Form.encode(fields).utf8)
+        return request
+    }
 }
 
 enum AuthorizationCallback: Equatable, Sendable {
@@ -62,19 +75,14 @@ struct AttemptSecrets: Sendable {
     }
 
     func tokenRequest(code: String, clientID: String, redirectURI: String) -> URLRequest {
-        var request = URLRequest(url: OpenAI.token)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = Data(Form.encode([
+        OpenAI.form([
             ("grant_type", "authorization_code"),
             ("client_id", clientID),
             ("code", code),
             ("code_verifier", verifier),
             ("redirect_uri", redirectURI),
             ("resource", OpenAI.resource),
-        ]).utf8)
-        return request
+        ])
     }
 
     /// Returns nil when the request does not carry this attempt's state. Any local process
@@ -100,7 +108,9 @@ struct AttemptSecrets: Sendable {
 
 struct TokenResponse: Decodable {
     let access_token: String
-    let id_token: String
+    /// A renewal may leave it out.
+    let id_token: String?
+    let refresh_token: String?
     let token_type: String
     let expires_in: Double
     /// Missing means unknown, which is treated as not granted.

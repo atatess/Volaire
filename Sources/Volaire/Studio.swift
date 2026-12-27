@@ -74,6 +74,11 @@ final class Studio {
     var goal = Practice.example
     var approval: Approval?
     var error: String?
+    /// Why the sign-in failed or is not back yet. Unlike `error` it never concerns anything else.
+    private(set) var signInIssue: String?
+    /// Failed tries to pick up the last sign-in.
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var nap: Task<Void, Never>?
     var model = "" {
         didSet { if model != oldValue { probeTime = nil } }
     }
@@ -81,6 +86,8 @@ final class Studio {
     private(set) var probeTime: Duration?
     private(set) var catalogPending = false
     var sessionExpiry: Date? { signedIn ? connection.expiresAt : nil }
+    /// Whether access is renewed without another sign-in.
+    var staysConnected: Bool { signedIn && connection.renewable }
     var selectedModelName: String { models.first { $0.id == model }?.name ?? model }
     var hasSelectedModel: Bool { signedIn && models.contains { $0.id == model } }
     private(set) var active: String?
@@ -108,8 +115,13 @@ final class Studio {
     @ObservationIgnored private var surface: any Surface
     @ObservationIgnored private var reconciling: Edit?
     @ObservationIgnored private var editing = false
-    @ObservationIgnored private let connection: any PlanConnecting
+    @ObservationIgnored let connection: any PlanConnecting
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
+    /// True while a saved sign-in is being picked up again.
+    private(set) var resuming = false
+    @ObservationIgnored private var resumption: Task<Void, Never>?
+    /// Called when the user's ChatGPT session ends, whatever the reason.
+    @ObservationIgnored var signedOut: (() -> Void)?
     private let executor = Executor()
 
     init(first: Snapshot = Snapshot(document: UUID(), controls: Practice.initial), surface: (any Surface)? = nil,
@@ -123,6 +135,7 @@ final class Studio {
         self.connectOutput = connectOutput
         self.readWindow = readWindow
         self.searchDriver = searchDriver
+        connection.ended = { [weak self] in self?.expire() }
     }
 
     var locked: Bool { active != nil || approval != nil || apps.locked || pageSelection != nil || searchSheet != nil }
@@ -156,10 +169,10 @@ final class Studio {
             } catch {
                 showAccessHelp = error as? Failure == .noPermission || error as? WindowReaderError == .notTrusted
                     || error as? DeckError == .permission || error as? TextDocumentError == .noPermission
-                if case PlanError.rejected(let rejection) = error, rejection.status == 401 {
+                if signedIn, case PlanError.rejected(let rejection) = error, rejection.status == 401 {
                     let expired = connection.expiresAt.map { $0 <= Date() } ?? false
                     endSession()
-                    self.error = expired ? "ChatGPT session ended. Sign in again in Account." : error.localizedDescription
+                    self.error = expired ? ConnectionError.expired.localizedDescription : error.localizedDescription
                 } else if Task.isCancelled {
                     self.error = Failure.stopped.localizedDescription
                 } else {
@@ -183,11 +196,14 @@ final class Studio {
     private func response(_ request: String, model selected: String) async throws -> String {
         guard hasSelectedModel, model == selected else { throw PlanSignInError.planNotGranted }
         do {
+            // The Mac may have slept through the renewal.
+            if (connection.expiresAt ?? .distantPast) <= Date(), connection.renewable { _ = try await connection.renew() }
             guard let expiry = connection.expiresAt, expiry > Date() else { throw ConnectionError.expired }
             try Task.checkCancellation()
             let reply = try await connection.complete(model: selected, input: request)
             try Task.checkCancellation()
-            guard signedIn, expiry > Date() else { throw ConnectionError.expired }
+            // Access may have been renewed meanwhile. That is still the same session.
+            guard signedIn else { throw ConnectionError.expired }
             guard model == selected else { throw PlanSignInError.planNotGranted }
             return reply
         } catch ConnectionError.expired {
@@ -212,50 +228,152 @@ final class Studio {
     /// many requests it makes. Pass only text that is safe to share. Every failure throws, with no retry.
     func chooseRoute(topic: String, labels: [String]) async throws -> Int? {
         let planner = try RoutePlanner(topic: topic, labels: labels)
-        let session = connection.expiresAt
+        let session = connection.session
         let reply = try await windowResponse(planner.text, model: model)
         // The same model can be selected again after signing out and back in.
-        guard connection.expiresAt == session else { throw WindowOperationError.stale }
+        guard connection.session == session else { throw WindowOperationError.stale }
         return try planner.decode(reply)
+    }
+
+    /// Picks up the last sign-in without the browser. Keeps trying while the Mac is offline.
+    /// `ready` may delay it, such as until an older copy of Volaire has quit. `keeping` leaves the last
+    /// error in place, such as why another sign-in failed.
+    func resume(keeping: Bool = false, when ready: (@MainActor () async -> Void)? = nil) {
+        guard !signedIn, !resuming, connection.renewable else { return }
+        resuming = true
+        resumption = Task { [weak self] in
+            await ready?()
+            var pause = 2.0
+            while !Task.isCancelled, let self, !signedIn {
+                do {
+                    let choices = try await connection.resume()
+                    guard !Task.isCancelled else { break }
+                    if let choices {
+                        try adopt(choices)
+                        if !keeping { error = nil; signInIssue = nil }
+                    } else { trouble(ConnectionError.expired) }
+                    break
+                } catch {
+                    guard !Task.isCancelled else { break }
+                    if !keeping || signInIssue == nil { trouble(error) }
+                    failures += 1
+                    guard PlanConnection.canRetry(error) else { break }
+                    let nap = Task { [pause] () -> Void in try? await Task.sleep(for: .seconds(pause)) }
+                    self.nap = nap
+                    await withTaskCancellationHandler { await nap.value } onCancel: { nap.cancel() }
+                    pause = min(60, pause * 2)
+                }
+            }
+            if !Task.isCancelled { self?.resuming = false }
+        }
+    }
+
+    /// Waits for a sign-in that is being picked up again, or for the reason why it is not back yet.
+    /// Between two tries this starts the next one at once.
+    func resumed() async {
+        let before = failures
+        nap?.cancel()
+        while resuming, failures == before, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    private func trouble(_ error: any Error) {
+        self.error = error.localizedDescription
+        signInIssue = self.error
+    }
+
+    func dismissSignInIssue() {
+        if error == signInIssue { error = nil }
+        signInIssue = nil
+    }
+
+    private func stopResuming() {
+        resumption?.cancel()
+        resumption = nil
+        resuming = false
+    }
+
+    private func adopt(_ choices: [PlanModel]) throws {
+        guard let first = choices.first else { throw ConnectionError.noModels }
+        guard let expiry = connection.expiresAt, expiry > Date() else { throw PlanSignInError.exchangeFailed }
+        models = choices
+        model = choices.first { $0.id == "gpt-6.3-astra" }?.id ?? first.id
+        signedIn = true
+        catalogPending = false
+        engine = .hosted
+        apps.hosted = true
+        scheduleExpiry(expiry)
     }
 
     func signIn() {
         guard !signedIn, !locked else { return }
+        stopResuming()
         if catalogPending, (connection.expiresAt ?? .distantPast) <= Date() {
-            expire()
-            return
+            guard connection.renewable else { return expire() }
+            // The Mac slept past the end of this access. The sign-in itself lasts much longer.
+            catalogPending = false
+            expiryTask?.cancel()
+            return resume()
         }
+        // Without an earlier sign-in, Cancel leaves nothing behind.
+        let earlier = connection.renewable
+        signInIssue = nil
         start(catalogPending ? "Loading models…" : "Connecting…") { [self] current in
             do {
                 let choices = try await connection.connect()
                 try current.check()
-                guard let first = choices.first else { throw ConnectionError.noModels }
-                guard let expiry = connection.expiresAt, expiry > Date() else { throw PlanSignInError.exchangeFailed }
-                models = choices
-                model = choices.first { $0.id == "gpt-6.3-astra" }?.id ?? first.id
-                signedIn = true
-                catalogPending = false
-                engine = .hosted
-                apps.hosted = true
-                scheduleExpiry(expiry)
+                try adopt(choices)
             } catch {
                 catalogPending = PlanConnection.canRetryCatalog(error) && !Task.isCancelled &&
                     (connection.expiresAt ?? .distantPast) > Date()
                 if catalogPending, let expiry = connection.expiresAt { scheduleExpiry(expiry) }
-                else { endSession() }
+                else if connection.renewable, earlier || !Task.isCancelled {
+                    // The earlier sign-in still counts, but asking again right away only helps if nothing refused it.
+                    if !Task.isCancelled { signInIssue = error.localizedDescription }
+                    if Task.isCancelled || PlanConnection.canRetry(error) { resume(keeping: true) }
+                } else { endSession() }
                 throw error
             }
         }
     }
 
-    private func scheduleExpiry(_ expiry: Date) {
+    /// Renews access five minutes before it ends. The session closes only when OpenAI wants a new sign-in.
+    private func scheduleExpiry(_ first: Date) {
         expiryTask?.cancel()
-        expiryTask = Task { [weak self] in
-            while expiry > Date() {
-                do { try await Task.sleep(for: .seconds(min(86400, max(0, expiry.timeIntervalSinceNow)))) }
-                catch { return }
-            }
-            guard !Task.isCancelled else { return }
+        expiryTask = Task { [weak self, connection] in
+            var expiry = first
+            var refused = false
+            var pause = 5.0
+            func lead() -> TimeInterval { min(300, max(0, expiry.timeIntervalSinceNow) / 2) }
+            var early = lead()
+            var told = false
+            do {
+                while true {
+                    let renews = !refused && connection.renewable
+                    let wait = expiry.timeIntervalSinceNow - (renews ? early : 0)
+                    if wait > 0 {
+                        if await !connection.save(), !told {
+                            told = true
+                            self?.signInIssue = "macOS did not let Volaire save its sign-in. It works until you quit, then you have to connect again."
+                        }
+                        // Sleep can stop with the Mac, so check the clock at least every minute.
+                        try await Task.sleep(for: .seconds(min(60, wait)))
+                        continue
+                    }
+                    guard renews else { break }
+                    do {
+                        if let next = try await connection.renew() {
+                            expiry = next
+                            early = lead()
+                            pause = 5
+                        } else { refused = true }
+                    } catch {
+                        // Only a refusal ends the session. Being offline for a while does not.
+                        try Task.checkCancellation()
+                        try await Task.sleep(for: .seconds(pause))
+                        pause = min(60, pause * 2)
+                    }
+                }
+            } catch { return }
             self?.expire()
         }
     }
@@ -269,6 +387,7 @@ final class Studio {
     }
 
     private func endSession() {
+        stopResuming()
         expiryTask?.cancel()
         expiryTask = nil
         probeTime = nil
@@ -276,23 +395,34 @@ final class Studio {
         catalogPending = false
         models = []
         model = ""
-        connection.disconnect()
+        do { try connection.disconnect() } catch {
+            self.error = "Volaire signed out, but could not delete the saved sign-in. It will not be used again."
+        }
         apps.hosted = false
         engine = .local
         if apps.review?.request != nil { apps.review = nil }
+        signedOut?()
     }
 
     private func expire() {
         endSession()
         if case .send = approval?.content { approval = nil }
         if case .probe = approval?.content { approval = nil }
-        error = ConnectionError.expired.localizedDescription
+        trouble(ConnectionError.expired)
     }
 
     func disconnect() {
         guard !locked else { return }
-        endSession()
         error = nil
+        endSession()
+    }
+
+    /// Signs out whatever else is going on. Running work stops first.
+    func signOut() {
+        if locked { stop() }
+        error = nil
+        signInIssue = nil
+        endSession()
     }
 
     func forgetRegistration() {

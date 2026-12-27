@@ -2,10 +2,15 @@ import AppKit
 @preconcurrency import Carbon.HIToolbox
 import Observation
 
-/// The two shortcuts that work from any app. Carbon delivers only these key
+/// The shortcuts that work from any app. Carbon delivers only these key
 /// presses, so Volaire needs no permission to monitor input and sees no other keys.
 enum HotKey: UInt32, CaseIterable {
     case summon = 1, stop
+    /// Says yes to the step that waits for the user. Registered only while one waits.
+    case allow
+
+    /// Registered as long as Volaire runs.
+    static let standing: [HotKey] = [.summon, .stop]
 
     /// A second copy or another app may already own the usual combination.
     var choices: [HotKeyModifiers] {
@@ -13,12 +18,12 @@ enum HotKey: UInt32, CaseIterable {
     }
 
     func label(_ modifiers: HotKeyModifiers) -> String {
-        (modifiers == .optionShift ? "⌥⇧" : "⌃⌥⇧") + (self == .summon ? "Space" : ".")
+        (modifiers == .optionShift ? "⌥⇧" : "⌃⌥⇧") + (self == .summon ? "Space" : self == .stop ? "." : "↩")
     }
 
     /// For sentences, where a symbol period would read as punctuation.
     func name(_ modifiers: HotKeyModifiers) -> String {
-        (modifiers == .optionShift ? "Option-Shift-" : "Control-Option-Shift-") + (self == .summon ? "Space" : "Period")
+        (modifiers == .optionShift ? "Option-Shift-" : "Control-Option-Shift-") + (self == .summon ? "Space" : self == .stop ? "Period" : "Return")
     }
 }
 
@@ -69,10 +74,19 @@ final class HotKeys {
     func name(_ key: HotKey) -> String? { grants[key].map { key.name($0.modifiers) } }
 
     /// Safe to repeat after a conflict or a keyboard layout change.
-    func register() {
-        for key in HotKey.allCases {
+    func register() { register(HotKey.standing) }
+
+    func enableAllow(_ on: Bool) {
+        if on { register([.allow]) } else if grants.removeValue(forKey: .allow) != nil { system.unregister(.allow) }
+    }
+
+    /// Tries the usual combinations again after another copy let go of them.
+    func registerAgain() { register(HotKey.standing, again: true) }
+
+    private func register(_ keys: [HotKey], again: Bool = false) {
+        for key in keys {
             let code = system.code(for: key)
-            guard grants[key]?.code != code else { continue }
+            if let grant = grants[key], grant.code == code, grant.modifiers == key.choices.first || !again { continue }
             if grants.removeValue(forKey: key) != nil { system.unregister(key) }
             for modifiers in key.choices {
                 let status = system.register(key, code: code, modifiers: modifiers)
@@ -166,7 +180,7 @@ final class CarbonHotKeys: HotKeyRegistering {
     /// Hot keys use physical positions, so find the key that types a period in
     /// the current layout. The number pad does not count.
     func code(for key: HotKey) -> UInt32 {
-        guard key == .stop else { return UInt32(kVK_Space) }
+        guard key == .stop else { return UInt32(key == .summon ? kVK_Space : kVK_Return) }
         let fallback = UInt32(kVK_ANSI_Period)
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
               let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return fallback }
