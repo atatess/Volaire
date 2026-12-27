@@ -4,6 +4,7 @@ import CoreGraphics
 import Foundation
 import VolaireLive
 import VolaireTransport
+import VolaireVoice
 import os
 
 /// Runs written requests one after another and records every step with its time.
@@ -20,9 +21,20 @@ enum Trial {
             /// New words. None means Stop.
             var say: String?
         }
+        /// A recording that is played to the recogniser, not to the room. No microphone is used.
+        /// On the picture only: somebody says `words`, and later it turns out that they were nothing. Then `next` is typed.
+        struct Aside: Decodable { var words: String, next: String? }
+        struct Line: Decodable {
+            var file: String
+            /// Seconds of silence before it.
+            var after: Double?
+        }
         struct Task: Decodable {
             var name: String
             var request: String
+            /// The request is spoken instead of typed.
+            var speech: [Line]?
+            var aside: Aside?
             /// Seconds before it is stopped.
             var limit: Double?
             /// Run before the request, such as opening a page. Not timed.
@@ -37,6 +49,8 @@ enum Trial {
         }
         /// A folder of request bodies to time, `CASE.TURN.json`, in place of tasks.
         var bench: String?
+        /// A picture that stands in for the Mac, so only the start of each task is timed and nothing is touched.
+        var paper: String?
         var out: String
         var setup: LiveSetup?
         var tasks: [Task]
@@ -72,6 +86,25 @@ enum Trial {
                 sink.finish()
             }
         }
+    }
+
+    private static var lines: [Plan.Line] = []
+    /// When the spoken request started and when its last word ends.
+    nonisolated private static let spoken = OSAllocatedUnfairLock(initialState: (start: 0.0, end: 0.0))
+
+    static var voice: Voice {
+        let voice = Voice(defaults: UserDefaults(suiteName: "app.volaire.trial") ?? .standard, othersSound: { false }) {
+            let ear = OSAllocatedUnfairLock<[Double]>(initialState: [])
+            let file = try FileEar(lines.map { .init(URL(fileURLWithPath: $0.file), after: $0.after ?? 0.3) }, silence: 600) {
+                let start = CACurrentMediaTime(), ends = ear.withLock { $0 }
+                spoken.withLock { $0 = (start, start + (ends.last ?? 0)) }
+                log("speech", "starts, words end after " + ends.map { String(format: "%.2f", $0) }.joined(separator: " "))
+            }
+            ear.withLock { $0 = file.ends }
+            return file
+        }
+        voice.trace = log
+        return voice
     }
 
     private final class Scripted: PlanConnecting {
@@ -124,6 +157,7 @@ enum Trial {
         guard desktop.studio.signedIn else { return log("abort", "not signed in") }
         log("models", desktop.studio.models.map(\.id).joined(separator: " "))
         if let folder = plan.bench { return await bench(folder, desktop.studio.connection) }
+        if let picture = plan.paper { return await paper(picture, plan, desktop.studio) }
         guard desktop.trusted, desktop.screenAllowed else { return log("abort", "missing permission") }
         let live = desktop.live
         var ended: Double?
@@ -146,14 +180,22 @@ enum Trial {
             defer { fixture?.terminate() }
             try? await pause(task.settle ?? 1.5)
             log("task", task.name)
+            // The voice may open with the panel, so its words have to be there first.
+            lines = task.speech ?? []
+            spoken.withLock { $0 = (0, .infinity) }
             desktop.summon()
             try? await pause(0.4)
-            desktop.goal = task.request
+            if task.speech != nil {
+                if !desktop.voice.isOpen { desktop.voice.toggle() }
+            } else {
+                desktop.goal = task.request
+                guard desktop.submit() else { log("abort", "not accepted"); return }
+            }
             let began = CACurrentMediaTime()
-            guard desktop.submit() else { log("abort", "not accepted"); return }
+            func stillSpeaking() -> Bool { task.speech != nil && CACurrentMediaTime() < min(spoken.withLock { $0.end } + 2.5, began + 60) }
             var later = task.later ?? []
             var acted: Double?
-            while live.running {
+            while live.running || stillSpeaking() {
                 if acted == nil, live.meter.actions > 0 { acted = CACurrentMediaTime() }
                 if let next = later.first, let start = next.acted == true ? acted : began, CACurrentMediaTime() - start > next.after {
                     later.removeFirst()
@@ -182,15 +224,60 @@ enum Trial {
             let result: [String: Any] = [
                 "name": task.name, "phase": "\(live.phase)", "message": live.message, "seconds": CACurrentMediaTime() - began,
                 "requests": meter.requests, "actions": meter.actions, "input": meter.input, "cached": meter.cached,
-                "output": meter.output, "first": meter.firstAction ?? -1,
+                "output": meter.output, "first": meter.firstAction ?? -1, "heard": live.request,
             ]
             if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]) {
                 log("result", String(decoding: data, as: UTF8.self))
             }
+            if desktop.voice.isOpen { desktop.voice.toggle() }
             ended = CACurrentMediaTime()
             // Give a stopped pilot time to say its last word, then start the next task fresh.
             try? await pause(plan.rest ?? 0.6)
             await live.startFresh()
+        }
+        log("end", "")
+    }
+
+    /// Whether this run leaves the screen alone.
+    static var isQuiet: Bool { plan.map { $0.bench != nil || $0.paper != nil } ?? false }
+
+    /// Times the start of each task on a picture of a Mac: what would be opened, when the first other step would run.
+    private static func paper(_ picture: String, _ plan: Plan, _ studio: Studio) async {
+        guard let desk = PaperDesk(picture: picture, log: { log("did", $0) }) else { return log("abort", "no picture") }
+        for task in plan.tasks {
+            let live = LiveSession(studio: studio, world: desk, place: nil), voice = voice
+            live.trace = log
+            voice.heard = { live.hear($0) }
+            desk.reset()
+            live.prepare()
+            try? await pause(1.5)
+            log("task", task.name)
+            if let speech = task.speech {
+                lines = speech
+                spoken.withLock { $0 = (0, .infinity) }
+                voice.toggle()
+            } else { live.submit(task.request) }
+            let began = CACurrentMediaTime()
+            if let aside = task.aside {
+                try? await pause(0.5)
+                live.hear(.began)
+                live.hear(.paused(Words(aside.words)))
+                try? await pause(4)
+                log("aside", "taken back")
+                live.hear(.nothing)
+                if let next = aside.next { live.submit(next) }
+            }
+            while CACurrentMediaTime() - began < (task.limit ?? 20), task.aside != nil || desk.steps == 0 {
+                if case .confirming = live.phase { break }
+                if !live.running, live.phase != .idle, task.speech == nil || CACurrentMediaTime() > spoken.withLock({ $0.end }) + 2.5 { break }
+                try? await pause(0.02)
+            }
+            let meter = live.meter
+            log("result", "\(task.name): \(live.phase) \(live.message) requests=\(meter.requests) input=\(meter.input) cached=\(meter.cached) output=\(meter.output)")
+            live.stop()
+            voice.close()
+            await live.startFresh()
+            try? await pause(0.5)
         }
         log("end", "")
     }

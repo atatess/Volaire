@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-let modules = ["VolaireCore", "VolaireAX", "VolaireAuth", "VolaireTransport", "VolaireLive"]
+let modules = ["VolaireCore", "VolaireAX", "VolaireAuth", "VolaireTransport", "VolaireLive", "VolaireVoice"]
 let package = Package(
     name: "Volaire",
     platforms: [.macOS(.v14)],

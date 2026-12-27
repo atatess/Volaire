@@ -60,6 +60,8 @@ final class FakeWorld: World, @unchecked Sendable {
         var raises = 0
         /// Runs when Volaire asks what has the keyboard.
         var whenAsked: (@Sendable (FakeWorld) -> Void)?
+        /// Where the app is that an `open` step would start.
+        var application: URL?
         /// The app an `open` step brings forward.
         var opened: pid_t?
         var hasWindow = true
@@ -116,6 +118,7 @@ final class FakeWorld: World, @unchecked Sendable {
     func target(at point: CGPoint) async -> Target { state.places.first { $0.area.contains(point) }?.target ?? state.target }
     func raise(at point: CGPoint) async -> Bool { guard let raised = state.raised else { return false }; set { $0.raises += 1 }; raised(self); return true }
     func focus(submitting: Bool) async -> Target { state.whenAsked?(self); return state.focus }
+    func application(_ name: String) async -> URL? { state.application }
     func release() { set { $0.releases += 1 } }
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? {
         if let fails = state.fails { throw fails }

@@ -37,7 +37,7 @@ struct VolaireApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
 #if TRIAL
-    let desktop = Desktop(studio: Trial.studio, mind: Trial.mind)
+    let desktop = Desktop(studio: Trial.studio, voice: Trial.voice, mind: Trial.mind)
 #else
     let desktop = Desktop()
 #endif

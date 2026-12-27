@@ -2,6 +2,7 @@ import AppKit
 import Observation
 import VolaireLive
 import VolaireTransport
+import VolaireVoice
 import os
 
 /// Which plan model runs live work. Terra answers fastest among those that still see well.
@@ -83,6 +84,7 @@ final class PanelDesk: World {
     func find(_ name: String, scrolling: Bool) async -> Found { await desk.find(name, scrolling: scrolling) }
     func command(_ path: [String]) async -> Command { await desk.command(path) }
     func focus(submitting: Bool) async -> Target { await desk.focus(submitting: submitting) }
+    func application(_ name: String) async -> URL? { await desk.application(name) }
     func release() { desk.release() }
 
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? {
@@ -116,6 +118,8 @@ final class LiveSession {
     private(set) var status = ""
     /// The newest message, question, answer or problem.
     private(set) var message = ""
+    /// Shown with the question that is on screen.
+    private(set) var hint = ""
     private(set) var meter = PilotMeter()
     /// How long the last request took, without the time its questions waited for the user.
     private(set) var time: TimeInterval?
@@ -154,6 +158,40 @@ final class LiveSession {
     @ObservationIgnored private let reading: TimeInterval
     /// The user is writing in the panel.
     @ObservationIgnored private var writing = false
+    /// The words being said right now. The pilot has them, but may not do much before they end.
+    private var saying: Saying?
+    private struct Saying {
+        /// What had been asked for before them.
+        let earlier: String
+        /// They started this work, so without them there is none.
+        let isFirst: Bool
+        var text = ""
+        var stage = SpeechStage.speaking
+        /// They have paused, so it is certain enough that they ask for something.
+        var hasPaused = false
+        /// What the panel showed before them.
+        let before: Shown
+        /// The number of the first request they brought.
+        let run: Int
+    }
+    private struct Shown { var phase: Phase, request: String, message: String, hint: String, meter: PilotMeter, time: TimeInterval? }
+    /// Words that have had their effect already, such as a no. The same ones settle again a moment later.
+    @ObservationIgnored private var spent = ""
+    /// How many words there were at each pause of what is being said.
+    @ObservationIgnored private var breaks: [Int] = []
+    /// The last answer that was given with a click or a key.
+    @ObservationIgnored private var answered = (yes: false, at: Date.distantPast)
+    /// Counts stops. What was sent before one never arrives after it.
+    @ObservationIgnored private var stops = 0
+    /// Requests whose words were taken back. Those that have not reached the pilot by then never do.
+    @ObservationIgnored private var dropped: Set<Int> = []
+    /// The question that was on screen before such words, or that came while they were on their way.
+    /// If none of them reached the pilot, it still waits for the answer.
+    @ObservationIgnored private var waiting: (question: String, id: Int)?
+    /// How the last work ended, if newer words came at that very moment, and the number of the newest request then.
+    @ObservationIgnored private var late: (event: PilotEvent, run: Int)?
+    /// The first request of the words that were taken back last.
+    @ObservationIgnored private var withdrawn = 0
     /// Counts requests. Events still on their way from before the newest one are dropped, so an old
     /// answer cannot end the work that new words have just asked for.
     @ObservationIgnored private var run = 0
@@ -164,13 +202,18 @@ final class LiveSession {
     @ObservationIgnored var changed: ((Bool) -> Void)?
     /// Waits until another app has the keyboard, before the first look at the screen.
     @ObservationIgnored var stepAside: (() async -> Void)?
+    /// How the user can say yes to a step.
+    @ObservationIgnored var yesKey: (() -> String?)?
     /// The user clicked the panel while it let clicks through, so the panel never saw it.
     @ObservationIgnored var missed: (() -> Void)?
+    /// The user has said enough to start, so the panel can let go of the keyboard. Called again, with true, at their first pause.
+    @ObservationIgnored var spoken: ((Bool) -> Void)?
     /// Gives back a request that could not run without a sign-in.
     @ObservationIgnored var returned: ((String) -> Void)?
     @ObservationIgnored var trace: (@Sendable (String, String) -> Void)?
 
-    private enum News: Sendable { case event(PilotEvent), run(Int) }
+    /// `unsaid` stands for a request whose words were taken back on the way.
+    private enum News: Sendable { case event(PilotEvent), run(Int), unsaid(Int) }
 
     /// `place` is the panel whose own input is not a takeover. Without it, input is not watched.
     init(studio: Studio, world: any World, place: PanelPlace? = nil, mind: Mind? = nil, reading: TimeInterval = 0.5) {
@@ -227,13 +270,41 @@ final class LiveSession {
     func submit(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        if ["stop", "cancel", "never mind", "nevermind", "dur", "iptal", "vazgeç"].contains(text.lowercased()) { return stop() }
+        if Self.isStop(text) { return stop() }
+        let wasSaying = saying
+        saying = nil
+        (spent, breaks) = ("", [])
+        if running, wasSaying?.isFirst != true { request += "\n" + text } else { request = text }
+        begin()
+        send { pilot, first in await pilot.request(text, first: first) }
+    }
+
+    /// Words that mean only one thing, however they are written.
+    nonisolated static func isStop(_ text: String) -> Bool {
+        // A Turkish capital İ keeps its dot apart when it becomes small.
+        let words = String(String.UnicodeScalarView(text.lowercased().unicodeScalars.filter { $0 != "\u{307}" })).split { !$0.isLetter }.joined(separator: " ")
+        return ["stop", "stop stop", "stop it", "stop that", "stop now", "stop please", "please stop", "ok stop", "okay stop", "no stop", "cancel", "cancel that", "never mind", "nevermind", "dur", "dur dur", "durdur", "iptal", "iptal et", "vazgeç"].contains(words)
+    }
+
+    /// Whether one of the two hearings is a stop, or ends in one that was said by itself, after a pause.
+    /// `breaks` are the numbers of words at the pauses before.
+    nonisolated static func isStop(_ words: Words, after breaks: [Int]) -> Bool {
+        if isStop(words.text) || words.other.map(isStop) == true { return true }
+        func pieces(_ text: String) -> [Substring] { text.split(whereSeparator: \.isWhitespace) }
+        let all = pieces(words.text)
+        guard let before = breaks.last(where: { $0 < all.count }), before > 0 else { return false }
+        let new = all.count - before
+        return isStop(all.suffix(new).joined(separator: " ")) || words.other.map { isStop(pieces($0).suffix(new).joined(separator: " ")) } == true
+    }
+
+    /// The panel's side of a new request, or of more words for the one that is running.
+    private func begin() {
         resting?.cancel()
-        if running { request += "\n" + text } else { request = text }
         message = ""
         if !running {
             meter = PilotMeter()
             time = nil
+            late = nil
             (began, paused) = (Date(), nil)
         }
         if case .confirming = phase { confirming?(false) }
@@ -242,21 +313,30 @@ final class LiveSession {
         // The panel of a new request still has the keyboard for a moment. That is no wait for the user.
         if was { keepTime() }
         status = studio.signedIn ? "Looking…" : "Connecting to ChatGPT…"
-        run += 1
         if !was {
             watchUser(true)
             changed?(true)
         }
-        let mine = run
+    }
+
+    /// Brings words to the pilot, once there is one and the app underneath has the keyboard.
+    private func send(_ words: @escaping @Sendable (Pilot, @escaping @Sendable () -> Void) async -> Void) {
+        run += 1
+        let mine = run, stops = stops
         let previous = starting
         starting = Task {
             await previous?.value
             await studio.resumed()
             await stepAside?()
-            guard !Task.isCancelled, running else { return }
+            guard !Task.isCancelled, running, stops == self.stops else { return }
+            guard dropped.remove(mine) == nil else {
+                let events = events
+                return order { _ in events?.yield(.unsaid(mine)) }
+            }
             let wanted = LiveSetup.current.model
             guard studio.signedIn, let model = studio.models.first(where: { $0.id == wanted }) ?? LiveModel.pick(from: studio.models) else {
                 let words = request
+                saying = nil
                 end(.failed, studio.signInIssue ?? "Connect ChatGPT to start.")
                 if studio.error == nil { studio.error = message }
                 returned?(words)
@@ -269,13 +349,143 @@ final class LiveSession {
             order { pilot in
                 if stale, await !pilot.working { await pilot.forget() }
                 // Sent from inside, so the end of the last answer cannot arrive behind it.
-                await pilot.request(text) { events?.yield(.run(mine)) }
+                await words(pilot) { events?.yield(.run(mine)) }
                 if writing { await pilot.hold(true) }
             }
         }
     }
 
+    // MARK: Speech
+
+    /// What the microphone brings. The first words of a request already start the work, and the pilot sees to it
+    /// that nothing but opening an app or a site happens before they end.
+    func hear(_ heard: Heard) {
+        switch heard {
+        case .ready: break
+        // Whoever speaks up may want to change something, so nothing more happens until that is clear.
+        case .began:
+            (spent, breaks) = ("", [])
+            if running { order { await $0.listen(true) } }
+        case .nothing: unhear()
+        case .words(let text):
+            guard !isSpent(text) else { return }
+            // Also after a no that has had its effect, somebody may be saying what they want instead.
+            if running, saying == nil { order { await $0.listen(true) } }
+            say(Spoken(text), .speaking)
+        case .paused(let words):
+            guard !isSpent(words.text) else { return }
+            defer { breaks.append(words.text.split(whereSeparator: \.isWhitespace).count) }
+            if Self.isStop(words, after: []) {
+                spent = words.text
+                return stop()
+            }
+            if case .confirming(_, let id) = phase, Self.isNo(words.text) {
+                spent = words.text
+                decide(false, id: id)
+                return goOn()
+            }
+            say(Spoken(words.text, other: words.other), .paused)
+        case .ended(let words):
+            defer { (spent, breaks) = ("", []) }
+            guard !isSpent(words.text) else { return goOn() }
+            // “Open Spotify. Stop.” In the middle of a sentence, a pause after the word stop proves nothing yet.
+            if Self.isStop(words, after: breaks) { return stop() }
+            say(Spoken(words.text, other: words.other), .ended)
+        }
+    }
+
+    private func isSpent(_ text: String) -> Bool {
+        func plain(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+        return !spent.isEmpty && plain(text) == plain(spent)
+    }
+
+    /// What was said is dealt with, so the work need not wait for it any longer.
+    private func goOn() { if running { order { await $0.listen(false) } } }
+
+    /// Never the other way round: a yes takes a key or a click, because anyone in the room can say it.
+    nonisolated static func isNo(_ text: String) -> Bool {
+        let words = text.lowercased().replacing("’", with: "'").split { !$0.isLetter && $0 != "'" }.joined(separator: " ")
+        return ["no", "nope", "no no", "don't", "no don't", "do not", "no thanks", "don't do that", "don't send it", "hayır", "yapma", "hayır yapma", "gönderme"].contains(words)
+    }
+    nonisolated static func isYes(_ text: String) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter }.joined(separator: " ")
+        return ["yes", "yes please", "yeah", "yep", "ok", "okay", "sure", "go ahead", "yes go ahead", "do it", "yes do it", "send it", "yes send it", "evet", "tamam", "olur", "gönder", "evet gönder"].contains(words)
+    }
+
+    /// Politeness after the work is done, not a request.
+    /// `soFar`: it can still become that.
+    nonisolated static func isThanks(_ text: String, soFar: Bool = false) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter }.joined(separator: " ")
+        let all = ["thanks", "thank you", "thanks a lot", "thank you very much", "great", "great thanks", "perfect", "teşekkürler", "teşekkür ederim", "sağ ol", "sağol", "süper"]
+        return soFar ? all.contains { $0.hasPrefix(words) } : all.contains(words)
+    }
+
+    private func say(_ words: Spoken, _ stage: SpeechStage) {
+        guard !words.text.isEmpty else { return }
+        if saying == nil {
+            if stage == .speaking {
+                // A correction is worth something once it is whole, and a request once it has a few words.
+                guard !running, words.text.split(separator: " ").count > 2, !Self.isThanks(words.text, soFar: true) else { return }
+            }
+            if case .confirming = phase, Self.isYes(words.text) {
+                hint = "A spoken yes does not count, because anyone nearby can say it. Click, or press \(yesKey?() ?? "the button")."
+                spent = words.text
+                return goOn()
+            }
+            // People also say what they click.
+            if running, answered.yes, Date().timeIntervalSince(answered.at) < 3, Self.isYes(words.text) {
+                spent = words.text
+                return goOn()
+            }
+            if !running, phase != .asking, Self.isThanks(words.text) { return spent = words.text }
+            let before = Shown(phase: phase, request: request, message: message, hint: hint, meter: meter, time: time)
+            saying = Saying(earlier: running ? request + "\n" : "", isFirst: !running, before: before, run: run + 1)
+            spoken?(false)
+            begin()
+        } else if saying?.text == words.text, saying?.stage == stage { return }
+        guard let now = saying else { return }
+        if stage != .speaking, !now.hasPaused {
+            saying?.hasPaused = true
+            spoken?(true)
+        }
+        // The clock of a request starts when the user has said it.
+        if now.isFirst, stage != .speaking, now.stage == .speaking { began = Date() }
+        request = now.earlier + words.text
+        if stage == .speaking { status = "Listening…" } else if status == "Listening…" { status = "Looking…" }
+        saying?.text = words.text
+        saying?.stage = stage
+        if stage == .ended { saying = nil }
+        send { pilot, first in await pilot.hear(words, stage, first: first) }
+    }
+
+    /// The words were nothing, or the user starts to type instead. Nothing has been asked for yet.
+    func unhear() {
+        guard let now = saying else { return goOn() }
+        saying = nil
+        // Only their own requests. A whole one from before them may still be waiting for the sign-in.
+        dropped = dropped.filter { $0 > heardRun }.union(now.run..<max(run + 1, now.run))
+        withdrawn = now.run
+        if heardRun < now.run, case .confirming(let question, let id) = now.before.phase { waiting = (question, id) }
+        order { await $0.unhear() }
+        guard now.isFirst else {
+            request = String(now.earlier.dropLast())
+            return
+        }
+        starting?.cancel()
+        stops += 1
+        // An answer or a question stays until something really follows it.
+        (phase, request, status, message, hint) = (now.before.phase, now.before.request, "", now.before.message, now.before.hint)
+        meter = PilotMeter()
+        watchUser(false)
+        // Nothing has been done, so this keeps the microphone on only for a question.
+        changed?(false)
+        (meter, time) = (now.before.meter, now.before.time)
+        rest(after: 60)
+    }
+
     func stop() {
+        saying = nil
+        stops += 1
         starting?.cancel()
         starting = nil
         answering?.cancel()
@@ -293,6 +503,7 @@ final class LiveSession {
         guard case .confirming(_, let current) = phase, id == nil || id == current,
               !yes || Date().timeIntervalSince(shown) >= reading else { return }
         phase = .working
+        answered = (yes, Date())
         keepTime()
         status = yes ? "Going ahead…" : "Skipping that…"
         confirming?(false)
@@ -397,8 +608,22 @@ final class LiveSession {
             for await news in stream {
                 guard let self else { return }
                 switch news {
-                case .run(let number): heardRun = number
-                case .event(let event): if heardRun == run { hear(event) }
+                case .run(let number): (heardRun, waiting) = (number, nil)
+                case .unsaid(let number):
+                    heardRun = number
+                    guard heardRun == run else { break }
+                    if let last { hear(last) } else if let waiting {
+                        self.waiting = nil
+                        hear(.confirm(waiting.question, id: waiting.id))
+                    }
+                case .event(let event):
+                    if heardRun == run { hear(event) } else {
+                        switch event {
+                        case .finished, .asked, .failed: late = (event, run)
+                        case .confirm(let question, let id): waiting = (question, id)
+                        default: break
+                        }
+                    }
                 }
             }
         }
@@ -408,6 +633,9 @@ final class LiveSession {
         modelName = model.name
         notice = model.id.hasSuffix("-terra") ? nil : "Your plan does not offer GPT Terra, the fastest model for this. Volaire uses \(model.name) instead."
     }
+
+    /// An end that went unheard because of words that were taken back. It counts after all.
+    private var last: PilotEvent? { late.flatMap { $0.run >= withdrawn ? $0.event : nil } }
 
     private func hear(_ event: PilotEvent) {
         if case .meter(let value) = event {
@@ -422,6 +650,7 @@ final class LiveSession {
         case .asked(let text): end(.asking, text)
         case .confirm(let question, let id):
             phase = .confirming(question, id: id)
+            hint = ""
             keepTime()
             shown = Date()
             confirming?(true)
@@ -431,6 +660,10 @@ final class LiveSession {
             end(.failed, text)
             // Nothing happened yet, so the same words can simply be sent again.
             if meter.actions == 0 { returned?(words) }
+        case .withdrawn:
+            // What was said as the work ended was nothing, so that end counts after all.
+            guard saying == nil else { break }
+            if let last { hear(last) } else { end(.finished, "Done.") }
         case .stopped, .meter: break
         }
     }
@@ -447,7 +680,7 @@ final class LiveSession {
     private func end(_ result: Phase, _ text: String) {
         lastUsed = Date()
         time = (paused ?? lastUsed).timeIntervalSince(began)
-        paused = nil
+        (paused, saying, waiting) = (nil, nil, nil)
         phase = result
         status = ""
         message = text

@@ -122,6 +122,8 @@ final class Studio {
     @ObservationIgnored private var resumption: Task<Void, Never>?
     /// Called when the user's ChatGPT session ends, whatever the reason.
     @ObservationIgnored var signedOut: (() -> Void)?
+    /// Called when the last sign-in could not be picked up again, or the user starts another one instead.
+    @ObservationIgnored var failedToResume: (() -> Void)?
     private let executor = Executor()
 
     init(first: Snapshot = Snapshot(document: UUID(), controls: Practice.initial), surface: (any Surface)? = nil,
@@ -264,7 +266,9 @@ final class Studio {
                     pause = min(60, pause * 2)
                 }
             }
-            if !Task.isCancelled { self?.resuming = false }
+            guard !Task.isCancelled, let self else { return }
+            resuming = false
+            if !signedIn { failedToResume?() }
         }
     }
 
@@ -314,6 +318,7 @@ final class Studio {
             expiryTask?.cancel()
             return resume()
         }
+        failedToResume?()
         // Without an earlier sign-in, Cancel leaves nothing behind.
         let earlier = connection.renewable
         signInIssue = nil

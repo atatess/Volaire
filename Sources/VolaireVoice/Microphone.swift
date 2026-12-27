@@ -1,0 +1,123 @@
+import AVFoundation
+import CoreAudio
+import os
+
+/// The Mac's chosen microphone. It is on only between `open` and `close`, and nothing it hears is kept.
+public final class Microphone: Ear, @unchecked Sendable {
+    private struct State {
+        var engine: AVAudioEngine?
+        var sink: AsyncThrowingStream<[Int16], any Error>.Continuation?
+        var changes: (any NSObjectProtocol)?
+        var closed = false
+    }
+
+    private let queue = DispatchQueue(label: "volaire.microphone", qos: .userInitiated)
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+    public init() {}
+
+    /// Asks the user the first time.
+    public static func allowed() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: true
+        case .notDetermined: await AVCaptureDevice.requestAccess(for: .audio)
+        default: false
+        }
+    }
+
+    public func open() async throws -> AsyncThrowingStream<[Int16], any Error> {
+        guard await Self.allowed() else { throw VoiceIssue.denied }
+        let (stream, sink) = AsyncThrowingStream<[Int16], any Error>.makeStream()
+        state.withLockUnchecked { $0.sink = sink }
+        // Starting the hardware can take a while.
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            queue.async { done.resume(with: Result { try self.start() }) }
+        }
+        return stream
+    }
+
+    public func close() {
+        state.withLockUnchecked { $0.closed = true }
+        queue.async { self.end() }
+    }
+
+    private func start() throws {
+        guard !state.withLockUnchecked({ $0.closed }) else { throw CancellationError() }
+        let engine = AVAudioEngine(), input = engine.inputNode, format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw VoiceIssue.microphone }
+        let sink = state.withLockUnchecked { $0.sink }, id = ObjectIdentifier(engine)
+        Self.tap(input, format) { sink?.yield($0) }
+        let changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            // Another microphone was chosen or plugged in. The engine has stopped by now.
+            guard let self else { return }
+            queue.asyncAfter(deadline: .now() + 0.2) {
+                // One change can be told more than once. By then another engine runs already.
+                guard let now = self.state.withLockUnchecked({ $0.engine }), ObjectIdentifier(now) == id, !now.isRunning else { return }
+                self.restart()
+            }
+        }
+        state.withLockUnchecked { ($0.engine, $0.changes) = (engine, changes) }
+        engine.prepare()
+        do { try engine.start() } catch { stop(); throw VoiceIssue.microphone }
+    }
+
+    /// Apart, so the block belongs to no actor: the system calls it on a thread of its own.
+    private static func tap(_ input: AVAudioInputNode, _ format: AVAudioFormat, _ give: @escaping @Sendable ([Int16]) -> Void) {
+        let resampler = Resampler()
+        // Without a format of its own. One that no longer fits the device would end the app.
+        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 50), format: nil) { buffer, _ in
+            let samples = resampler.convert(buffer)
+            if !samples.isEmpty { give(samples) }
+        }
+    }
+
+    /// Wireless headphones can take a second or two to be ready.
+    private func restart(tries: Int = 8) {
+        guard !state.withLockUnchecked({ $0.closed }) else { return }
+        stop()
+        do { try start() } catch {
+            guard tries > 1 else { return state.withLockUnchecked { $0.sink }?.finish(throwing: error) ?? () }
+            queue.asyncAfter(deadline: .now() + 0.3) { self.restart(tries: tries - 1) }
+        }
+    }
+
+    private func stop() {
+        let (engine, changes) = state.withLockUnchecked { state in
+            defer { (state.engine, state.changes) = (nil, nil) }
+            return (state.engine, state.changes)
+        }
+        if let changes { NotificationCenter.default.removeObserver(changes) }
+        engine?.inputNode.removeTap(onBus: 0)
+        engine?.stop()
+    }
+
+    private func end() {
+        stop()
+        state.withLockUnchecked { state in
+            defer { state.sink = nil }
+            return state.sink
+        }?.finish()
+    }
+}
+
+/// Whether other apps are making or taking sound: music, a video or a call. A microphone hears all of that too.
+public enum OtherSound {
+    public static func isOn() -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return false }
+        var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return false }
+        return processes.contains { process in
+            guard value(process, kAudioProcessPropertyPID).map({ pid_t(bitPattern: $0) != getpid() }) == true else { return false }
+            return value(process, kAudioProcessPropertyIsRunningOutput) == 1 || value(process, kAudioProcessPropertyIsRunningInput) == 1
+        }
+    }
+
+    private static func value(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : nil
+    }
+}

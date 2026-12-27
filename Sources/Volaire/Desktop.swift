@@ -4,6 +4,7 @@ import Observation
 import SwiftUI
 import VolaireAX
 import VolaireLive
+import VolaireVoice
 
 /// The regular app the user was in before Volaire. Background helpers and
 /// Volaire itself never replace it.
@@ -39,21 +40,28 @@ final class Desktop: NSObject, NSWindowDelegate {
     let session: DesktopSession
     /// Works on the whole desktop with ChatGPT.
     let live: LiveSession
+    let voice: Voice
     let keys: HotKeys
     @ObservationIgnored private let place: PanelPlace
     @ObservationIgnored private var panel: QuickPanel?
     @ObservationIgnored private var workspace: NSWindow?
 
-    init(studio: Studio = Studio(), keys: HotKeys = HotKeys(), mind: Mind? = nil) {
+    init(studio: Studio = Studio(), keys: HotKeys = HotKeys(), voice: Voice = Voice(), mind: Mind? = nil) {
         self.studio = studio
         self.keys = keys
+        self.voice = voice
         session = DesktopSession(studio: studio)
         let place = PanelPlace(), door = PanelDoor()
         self.place = place
         self.door = door
         live = LiveSession(studio: studio, world: PanelDesk(place: place) { door.panel?.ignoresMouseEvents = $0 }, place: place, mind: mind)
         super.init()
-        live.confirming = { [weak self] on in self?.keys.enableAllow(on) }
+        live.confirming = { [weak self] on in
+            guard let self else { return }
+            keys.enableAllow(on)
+            // A question can wait for hours. The microphone does not.
+            if on { voice.rest(after: 60) } else if live.running { voice.stay() }
+        }
         live.stepAside = { [weak self] in await self?.stepAside() }
         live.returned = { [weak self] words in
             guard let self else { return }
@@ -61,8 +69,27 @@ final class Desktop: NSObject, NSWindowDelegate {
             goal = goal.isEmpty ? words : words + " " + goal
         }
         live.missed = { [weak self] in self?.summon() }
-        studio.signedOut = { [weak self] in self?.live.signedOut() }
+        live.yesKey = { [weak self] in self?.keys.name(.allow) }
+        // Speech goes to the app underneath as well as to Volaire, so that is where the keyboard belongs.
+        // Words out of a video must not take it away from someone who is about to type here.
+        live.spoken = { [weak self] sure in
+            guard let self, sure || !voice.hasCompany else { return }
+            panel?.giveBackKeys()
+        }
+        live.changed = { [weak self] in self?.worked($0) }
+        voice.heard = { [weak self] in self?.hear($0) }
+        voice.left = { [weak self] in self?.keep($0) }
+        studio.signedOut = { [weak self] in
+            // Without an account there is nobody to listen for, and nothing that would show it.
+            self?.voice.drop()
+            self?.voice.close()
+            self?.live.signedOut()
+        }
+        studio.failedToResume = { [weak self] in self?.hush() }
     }
+
+    /// Without an account the panel shows no microphone, so none may be on.
+    private func hush() { if !usesLive { voice.close() } }
 
     /// Lets the live session reach a panel that is made later.
     @MainActor private final class PanelDoor { weak var panel: QuickPanel? }
@@ -96,7 +123,13 @@ final class Desktop: NSObject, NSWindowDelegate {
             let turns = Int((PlanConnection.longestSettle + 3) * 20)
             for _ in 0..<turns where older.contains(where: { !$0.isTerminated }) { try? await Task.sleep(for: .milliseconds(50)) }
         }
-        summon()
+        // Nobody asked for the microphone by starting the app.
+#if TRIAL
+        if !Trial.isQuiet { summon(listening: false) }
+#else
+        summon(listening: false)
+#endif
+        voice.warm()
 #if TRIAL
         Trial.start(self)
 #endif
@@ -138,9 +171,9 @@ final class Desktop: NSObject, NSWindowDelegate {
     /// Work left over from the workspace must settle before a request starts.
     var workspaceSettling: Bool { !session.running && studio.locked }
 
+    private var canWork: Bool { keys.ready(.stop) && !workspaceOpen && (usesLive ? trusted && screenAllowed : !workspaceSettling) }
     var canSubmit: Bool {
-        keys.ready(.stop) && !workspaceOpen && (usesLive ? trusted && screenAllowed : !workspaceSettling)
-            && !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        canWork && !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     @discardableResult
@@ -158,6 +191,37 @@ final class Desktop: NSObject, NSWindowDelegate {
         session.submit(goal.trimmingCharacters(in: .whitespacesAndNewlines),
                        front: recent.current(among: WindowReader.applications()), hosted: false, screen: screenAllowed)
         return true
+    }
+
+    // MARK: Voice
+
+    private func hear(_ heard: Heard) {
+        if heard == .began { refreshAccess() }
+        guard usesLive, canWork else {
+            // What cannot run now waits in the field.
+            if case .ended(let words) = heard { keep(words.text) }
+            return
+        }
+        live.hear(heard)
+    }
+
+    /// Leaves words in the field, so the user can send them or go on writing.
+    private func keep(_ words: String) { goal = goal.isEmpty ? words : goal + " " + words }
+
+    private func worked(_ on: Bool) {
+        if on { return voice.stay() }
+        // The rest of a sentence must not start again what has just ended. Words said into a question may be its answer.
+        if live.phase != .finished, live.phase != .asking { voice.drop() }
+        voice.workEnded(asking: live.phase == .asking, led: live.meter.actions > 0)
+        hush()
+    }
+
+    /// Someone who types does not want to be listened to at the same time.
+    func typed() {
+        guard writing, voice.isOpen, !goal.isEmpty else { return }
+        voice.drop()
+        voice.close()
+        live.unhear()
     }
 
     /// Says yes or no to the step that waits. The app underneath gets the keyboard back first.
@@ -178,6 +242,8 @@ final class Desktop: NSObject, NSWindowDelegate {
     }
 
     func stop() {
+        // Also what is being said right now, even if nothing has come of it yet.
+        voice.drop()
         live.stop()
         session.stop()
         if workspaceOpen { studio.stop() }
@@ -187,7 +253,9 @@ final class Desktop: NSObject, NSWindowDelegate {
 
     var panelVisible: Bool { panel?.isVisible == true }
 
-    func summon() {
+    func summon() { summon(listening: true) }
+
+    private func summon(listening: Bool) {
         captureFront()
         refreshAccess()
         live.prepare()
@@ -201,6 +269,9 @@ final class Desktop: NSObject, NSWindowDelegate {
         // The panel takes the keyboard without making Volaire the front app.
         panel.makeKeyAndOrderFront(nil)
         summons += 1
+        if listening, usesLive { voice.summon() }
+        // Corrections can come at any time, until the work ends.
+        if case .confirming = live.phase { voice.rest(after: 60) } else if live.running { voice.stay() }
     }
 
     /// Escape stops a running request first. The next press hides the panel.
@@ -209,6 +280,8 @@ final class Desktop: NSObject, NSWindowDelegate {
     }
 
     private func hidePanel() {
+        voice.drop()
+        voice.close()
         live.leave()
         session.leave()
         panel?.orderOut(nil)
@@ -250,6 +323,8 @@ final class Desktop: NSObject, NSWindowDelegate {
 
     func openWorkspace() {
         if !workspaceOpen {
+            voice.drop()
+            voice.close()
             live.leave()
             session.leave()
             panel?.orderOut(nil)
@@ -297,6 +372,7 @@ final class Desktop: NSObject, NSWindowDelegate {
     }
 
     func quit() {
+        voice.close()
         live.leave()
         session.stop()
         studio.stop()
@@ -371,6 +447,8 @@ final class QuickPanel: NSPanel {
         }
         level = .floating
         hidesOnDeactivate = false
+        // “Hide Others” in another app must not hide that Volaire works or listens.
+        canHide = false
         becomesKeyOnlyIfNeeded = true
         isReleasedWhenClosed = false
         isRestorable = false

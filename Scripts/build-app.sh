@@ -6,13 +6,14 @@ usage() { echo "usage: Scripts/build-app.sh [--debug | --release] [--candidate |
 
 configuration=debug
 output=dist
+trial=
 flags=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --candidate) output=dist/candidate ;;
         --versioned) output=versioned ;;
         # Reads requests from a file and writes a full record of the work. Never hand this build to anyone.
-        --trial) output=dist/trial; flags=(-Xswiftc -DTRIAL --scratch-path .build/trial-build) ;;
+        --trial) trial=1; flags=(-Xswiftc -DTRIAL --scratch-path .build/trial-build) ;;
         --debug) configuration=debug ;;
         --release) configuration=release ;;
         -h | --help) usage; exit 0 ;;
@@ -20,6 +21,8 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
+# Whatever else was asked for, it never ends up where a build for others belongs.
+[[ -n "$trial" ]] && output=dist/trial
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -55,7 +58,8 @@ iconutil --convert icns --output "$contents/Resources/AppIcon.icns" "$work/AppIc
 
 plutil -lint -s "$contents/Info.plist"
 # The hardened runtime keeps other programs from loading code into an app that may use the whole Mac.
-codesign --force --options runtime --sign "${VOLAIRE_SIGN_IDENTITY:--}" "$staging"
+# Under it, the microphone needs an entitlement as well as the user's permission.
+codesign --force --options runtime --entitlements Resources/Volaire.entitlements --sign "${VOLAIRE_SIGN_IDENTITY:--}" "$staging"
 codesign --verify --strict "$staging"
 
 app="$root/$output/Volaire.app"

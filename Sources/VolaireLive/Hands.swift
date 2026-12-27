@@ -284,7 +284,20 @@ final class Hands: @unchecked Sendable {
         return words.min { $0.name.count < $1.name.count }?.url
     }
 
-    private static func plain(_ name: String) -> String {
+    /// Everything `application(named:)` would find, except by a short word of a longer name.
+    static func applicationNames() -> Set<String> {
+        var names = Set<String>()
+        for folder in ["/Applications", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"] {
+            for item in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] where item.hasSuffix(".app") {
+                let name = plain(String(item.dropLast(4)))
+                names.insert(name)
+                names.formUnion(name.split(separator: " ").filter { $0.count > 4 }.map(String.init))
+            }
+        }
+        return names
+    }
+
+    static func plain(_ name: String) -> String {
         name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }

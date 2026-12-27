@@ -64,6 +64,21 @@ public final class Frame: @unchecked Sendable {
             if Double(sum.right - sum.left + 1) <= 3 * scale, Double(sum.bottom - sum.top + 1) <= 60 * scale { return false }
             return Double(sum.pixels) >= 24 * scale * scale
         }
+
+        /// The places that changed, each with some of what is around it, in pixels.
+        /// Nil when they are too many or too large to be worth sending apart from the rest of the picture.
+        func parts(of size: CGSize) -> [CGRect]? {
+            guard !everything else { return nil }
+            var parts: [CGRect] = []
+            for tile in tiles.values {
+                var part = CGRect(x: tile.left, y: tile.top, width: tile.right - tile.left + 1, height: tile.bottom - tile.top + 1).insetBy(dx: -48, dy: -48)
+                while let near = parts.firstIndex(where: part.intersects) { part = part.union(parts.remove(at: near)) }
+                parts.append(part)
+            }
+            parts = parts.map { $0.intersection(CGRect(origin: .zero, size: size)) }
+            guard parts.count <= 4, parts.reduce(0, { $0 + $1.width * $1.height }) <= 0.12 * size.width * size.height else { return nil }
+            return parts.sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) }
+        }
     }
 
     /// Squares in a row.
@@ -380,4 +395,18 @@ public struct Scene: Sendable {
 
     public func lens(_ display: Int) -> Lens? { shots.first { $0.lens.display == display }?.lens }
     func shot(_ display: Int) -> Shot? { shots.first { $0.lens.display == display } }
+
+    /// What has changed since an earlier scene, by display. Nil when that is a lot.
+    func parts(since old: Scene) -> [(shot: Shot, area: CGRect)]? {
+        guard old.shots.count == shots.count else { return nil }
+        var all: [(shot: Shot, area: CGRect)] = []
+        for shot in shots {
+            guard let before = old.shot(shot.lens.display), before.lens == shot.lens else { return nil }
+            let size = CGSize(width: shot.frame.width, height: shot.frame.height), change = shot.frame.change(from: before.frame)
+            guard change.matters(scale: size.width / shot.lens.bounds.width) else { continue }
+            guard let parts = change.parts(of: size) else { return nil }
+            all += parts.map { (shot, $0) }
+        }
+        return all
+    }
 }

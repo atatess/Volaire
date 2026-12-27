@@ -1,6 +1,7 @@
 import SwiftUI
 import VolaireAX
 import VolaireLive
+import VolaireVoice
 
 /// One field to write in. While Volaire works it shrinks to a strip with the current step and Stop.
 struct LivePanel: View {
@@ -8,6 +9,7 @@ struct LivePanel: View {
     @FocusState private var editing: Bool
 
     private var live: LiveSession { desktop.live }
+    private var voice: Voice { desktop.voice }
     private var compact: Bool { live.running && !desktop.writing }
     static let compactWidth: CGFloat = 440
 
@@ -20,6 +22,7 @@ struct LivePanel: View {
         .fixedSize(horizontal: false, vertical: true)
         .onAppear { editing = true }
         .onChange(of: desktop.summons) { editing = true }
+        .onChange(of: desktop.goal) { desktop.typed() }
         .onChange(of: live.message) { _, text in announce(text) }
         .onChange(of: live.phase) { _, phase in
             if case .confirming(let question, _) = phase { announce(question) }
@@ -37,13 +40,16 @@ struct LivePanel: View {
             ProgressView().controlSize(.small)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: live.status.isEmpty ? "Working…" : live.status).lineLimit(1).truncationMode(.middle)
-                if !live.message.isEmpty {
+                if !voice.words.isEmpty {
+                    Text(verbatim: "“\(voice.words)”").font(.caption).foregroundStyle(.secondary).lineLimit(3).truncationMode(.head)
+                } else if !live.message.isEmpty {
                     Text(verbatim: live.message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
             .onTapGesture { desktop.summon() }
+            if voice.isOpen { microphone }
             stop
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -68,7 +74,9 @@ struct LivePanel: View {
     private func confirm(_ question: String, _ id: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: question).font(.headline).fixedSize(horizontal: false, vertical: true)
+            if !live.hint.isEmpty { Text(verbatim: live.hint).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             HStack(spacing: 10) {
+                if voice.isOpen { microphone }
                 Spacer()
                 Button("Don’t") { desktop.decide(false, id: id) }
                 Button { desktop.decide(true, id: id) } label: {
@@ -91,11 +99,12 @@ struct LivePanel: View {
             HStack(spacing: 12) {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable().frame(width: 30, height: 30).accessibilityHidden(true)
-                TextField("Request", text: $desktop.goal, prompt: Text(prompt), axis: .vertical)
+                TextField("Request", text: $desktop.goal, prompt: Text(verbatim: voice.words.isEmpty ? prompt : voice.words), axis: .vertical)
                     .textFieldStyle(.plain).labelsHidden()
                     .font(.title2).lineLimit(1...6)
                     .focused($editing)
                     .onSubmit { desktop.submit() }
+                if Voice.isPossible { microphone }
                 if live.running { stop }
             }
             .controlSize(.large)
@@ -110,15 +119,42 @@ struct LivePanel: View {
     }
 
     private var prompt: String {
+        if voice.state == .on, voice.hearsOthers { return "Other sound is playing. Press \(desktop.keys.name(.summon) ?? "the shortcut"), then speak" }
         if live.running { return "Add or change something" }
-        return live.phase == .asking ? "Answer" : "What should Volaire do?"
+        if live.phase == .asking { return voice.state == .on ? "Say or type your answer" : "Answer" }
+        return voice.state == .on ? "Say or type what Volaire should do" : "What should Volaire do?"
+    }
+
+    private var microphone: some View {
+        Button { voice.toggle() } label: {
+            Image(systemName: voice.isOpen ? "mic.fill" : "mic")
+                .foregroundStyle(voice.state == .on ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .symbolEffect(.pulse, isActive: !voice.words.isEmpty)
+                .frame(width: 22, height: 22).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(voice.isOpen ? "Stop listening" : "Listen")
+        .help(voice.isOpen ? "Volaire is listening. Speech is recognised on this Mac. Click to switch the microphone off"
+              : "Speak instead of typing. Speech is recognised on this Mac, and the microphone is on only while this panel listens")
+    }
+
+    private var voiceNeed: (text: String, button: String, act: () -> Void)? {
+        switch voice.state {
+        case .loading(let name): ("Loading speech recognition for \(name) from Apple…", "", {})
+        case .failed(.denied): (VoiceIssue.denied.localizedDescription, "Open Settings", {
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+        })
+        case .failed(.missing(let name)): ("\(VoiceIssue.missing(name).localizedDescription) It is a download from Apple.", "Load", { if let language = voice.language { voice.choose(language) } })
+        case .failed(let issue): (issue.localizedDescription, "", {})
+        case .off, .opening, .on: nil
+        }
     }
 
     private var missing: Bool { !desktop.trusted || !desktop.screenAllowed || !desktop.keys.ready(.stop) }
     /// The message of a failed request says the same already.
     private var issue: String? { studio.signInIssue.flatMap { $0 == live.message ? nil : $0 } }
     private var studio: Studio { desktop.studio }
-    private var hasNews: Bool { missing || studio.signInIssue != nil || !live.message.isEmpty || live.notice != nil && live.phase != .idle }
+    private var hasNews: Bool { missing || voiceNeed != nil || studio.signInIssue != nil || !live.message.isEmpty || live.notice != nil && live.phase != .idle }
 
     private var news: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -138,6 +174,9 @@ struct LivePanel: View {
                 need(issue ?? "ChatGPT is not connected.", "Connect") { studio.signIn() }
             } else if let issue {
                 need(issue, "OK") { studio.dismissSignInIssue() }
+            }
+            if let voiceNeed {
+                need(voiceNeed.text, voiceNeed.button, voiceNeed.act)
             }
             if !live.message.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -176,7 +215,7 @@ struct LivePanel: View {
             Image(systemName: "hand.raised").foregroundStyle(.orange).frame(width: 16).accessibilityHidden(true)
             Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
-            Button(button, action: action).controlSize(.small)
+            if !button.isEmpty { Button(button, action: action).controlSize(.small) }
         }
     }
 
@@ -192,6 +231,15 @@ struct LivePanel: View {
             else if let label = desktop.keys.label(.summon) { Text(verbatim: "\(label) to write") }
             Menu("More", systemImage: "ellipsis") {
                 Button("Workspace") { desktop.openWorkspace() }
+                if voice.languages.count > 1 {
+                    Menu("Voice language") {
+                        ForEach(voice.languages, id: \.locale.identifier) { language in
+                            Toggle(isOn: Binding { voice.language == language.locale } set: { _ in voice.choose(language.locale) }) {
+                                Text(verbatim: Voice.name(language.locale) + (language.ready ? "" : " (download)"))
+                            }
+                        }
+                    }
+                }
                 Link("ChatGPT usage", destination: URL(string: "https://chatgpt.com/settings/usage")!)
                 Button("Sign out of ChatGPT", action: desktop.studio.signOut)
             }

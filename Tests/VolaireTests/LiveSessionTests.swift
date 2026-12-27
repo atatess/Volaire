@@ -8,7 +8,7 @@ import os
 @testable import VolaireLive
 
 /// A still, blank screen that records what was done to it.
-private final class StillWorld: World, @unchecked Sendable {
+final class StillWorld: World, @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(uncheckedState: (steps: [Step](), closes: 0, target: Target(app: "Fixture", role: "AXButton", names: ["Open"])))
     /// How long opening the picture takes.
     let opening: Duration
@@ -267,13 +267,13 @@ private func mind(_ replies: [String: String], slow: Duration = .zero) -> Mind {
     @Test func aSecondClickDoesNotAnswerTheNextQuestion() async throws {
         let world = StillWorld()
         world.point(at: Target(app: "Mail", bundle: "com.apple.mail", role: "AXButton", names: ["Send"]))
-        let live = try await session(mind(["send both": "click 10,10 Send\nclick 60,60 Send"]), world: world, reading: 0.3)
+        let live = try await session(mind(["send both": "click 10,10 Send\nclick 60,60 Send"]), world: world, reading: 1)
         live.submit("send both")
         try await until { if case .confirming = live.phase { true } else { false } }
         guard case .confirming(_, let first) = live.phase else { return }
         live.decide(true, id: first)
         #expect(live.phase == .confirming("Press “Send” in Mail?", id: first), "Nobody can have read it yet")
-        try await Task.sleep(for: .milliseconds(320))
+        try await Task.sleep(for: .milliseconds(1020))
         live.decide(true, id: first)
         #expect(live.phase == .working)
         try await until { if case .confirming = live.phase { true } else { false } }

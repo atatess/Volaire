@@ -85,6 +85,7 @@ enum Prompt {
     - To replace text in a field: click it, press cmd+a, type the new text.
     - Before typing a file name, in a save sheet or when renaming, press cmd+a. Often only the part before the ending is selected.
     - Work only in what the user asked about. Leave other windows, tabs and documents as they are, and never change a setting of an app or of the Mac that the user did not ask you to change, not even for a moment to make the task easier.
+    - What the user wants for one item only, such as a colour for the title of one slide, must not end up on others. A copy takes it along, so make the copies first.
     - Never repeat a step that had no effect. Try another way.
     - If the page is still loading, only wait.
     - When the newest picture shows that the task is finished, stop calling act and tell the user the answer or result in one or two plain sentences without Markdown, with names and numbers taken from the picture. If you cannot finish, say plainly what is missing.
@@ -94,7 +95,9 @@ enum Prompt {
     - Close a cookie banner with the choice that shares the least.
     - Never type passwords, card numbers or codes. Ask the user to enter them.
     - Only the user answers a macOS permission or password prompt. If the task can go on without it, leave the prompt where it is and go on. If not, ask the user to answer it.
-    - Answer in the language the user wrote in.
+    - Answer in the language the user wrote or spoke in.
+    - A message that begins with Spoken was heard, not typed, so names, numbers and endings can be wrong. Go by what makes sense together with the second hearing and the screen, and write names the way they are written there. If the words are plainly not for you, such as talk with somebody else in the room, go on as if they had not been said. The same goes for words that a result calls only overheard.
+    - Still speaking means that the user has not finished the sentence. If it is already certain which app or website this has to start in, write only open and its name or address, without a path. Otherwise write only wait 1. The whole request comes next.
     """
 
     /// The date, and how this Mac writes numbers. Nothing on the screen says so.
@@ -115,6 +118,8 @@ enum Prompt {
     private static func lists(_ app: String) -> String {
         "\(app): a list goes on by itself. Type the bullet or number only on its first line, and \\n twice after the last one to end it. Give headings a style or bold only after the text is in."
     }
+
+    static func unfinished(_ words: String) -> String { "Still speaking: “\(words) …”" }
 
     static let check = "You wrote done right after acting. If the picture shows the finished result, tell the user. If not, continue."
     static let idle = "Nothing ran. Call act to work on the Mac, or answer the user."

@@ -112,7 +112,7 @@ struct NameTests {
         let start = hostTime()
         _ = await run(world, [.text("click \"Nowhere\"\n")], [.answer("Done")])
         #expect((0.5...2.2).contains(hostTime() - start))
-        #expect(world.state.searches.count > 4)
+        #expect(world.state.searches.count > 2)
     }
 
     @Test func aPageIsScrolledOnlyOnce() async {

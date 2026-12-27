@@ -1,6 +1,6 @@
-# Volaire 0.10.2
+# Volaire 0.11.0
 
-One loop for the whole desktop: the model sees the screen and decides the next steps, Volaire acts and checks them. Typed requests only.
+The first version you can talk to. It starts before your sentence ends.
 
 This is an old version, kept to show how Volaire grew. **[Use the newest one](https://github.com/atatess/Volaire)**, which also fixes known problems of this one.
 

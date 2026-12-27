@@ -39,8 +39,14 @@ public protocol World: Sendable {
     /// Carries out one step. `points` are its places in global screen points.
     /// Returns the app that comes to the front when the step opens one.
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t?
+    /// Where the app is that `open` would start for this name.
+    func application(_ name: String) async -> URL?
     /// Lets go of anything still held down.
     func release()
+}
+
+extension World {
+    public func application(_ name: String) async -> URL? { nil }
 }
 
 /// The real Mac: every display, the mouse and the keyboard.
@@ -78,6 +84,7 @@ public final class Desk: World {
     public func find(_ name: String, scrolling: Bool) async -> Found { await Probe.find(name, scrolling: scrolling) }
     public func command(_ path: [String]) async -> Command { await Probe.command(path) }
     public func focus(submitting: Bool) async -> Target { await Probe.focus(submitting: submitting) }
+    public func application(_ name: String) async -> URL? { await Hands.application(named: Hands.split(name).thing) }
     public func release() { hands.release() }
 
     public func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? {
