@@ -52,6 +52,10 @@ final class FakeWorld: World, @unchecked Sendable {
         var target = Target(app: "Fixture", bundle: "test.fixture", role: "AXButton", names: ["Open"])
         /// What stands somewhere in particular, before `target` is asked.
         var places: [(area: CGRect, target: Target)] = []
+        /// How often Volaire asked what is somewhere, and what happens right after such a look.
+        var looks = 0, whenLooked: (@Sendable (Int, FakeWorld) -> Void)?
+        /// How long each look takes, and whether it first gets what was found last, if that covers the place as well. Chrome does the latter.
+        var lateLook: Duration?, remembers = false, lastFound: (area: CGRect, target: Target)?
         var focus = Target(app: "Fixture", bundle: "test.fixture", role: "AXTextField")
         var selection: Target? = Target()
         var front: pid_t = 100
@@ -134,7 +138,20 @@ final class FakeWorld: World, @unchecked Sendable {
     func hasWindow(_ pid: pid_t) -> Bool { state.hasWindow }
     var frontWindow: CGRect? { state.window }
     func reading() async throws -> Reading? { state.reading }
-    func target(at point: CGPoint) async -> Target { state.places.first { $0.area.contains(point) }?.target ?? state.target }
+    func target(at point: CGPoint) async -> Target {
+        let (target, asked, then, late) = lock.withLockUnchecked { state in
+            state.looks += 1
+            let found = state.places.first { $0.area.contains(point) } ?? (CGRect.zero, state.target)
+            let answer = if state.remembers, let last = state.lastFound, last.area.contains(point) { last } else { found }
+            state.lastFound = found
+            return (answer.target, state.looks, state.whenLooked, state.lateLook)
+        }
+        if let late { try? await Task.sleep(for: late) }
+        // As long as macOS waits for an app that does not answer.
+        if target.unread { try? await Task.sleep(for: .milliseconds(350)) }
+        then?(asked, self)
+        return target
+    }
     func raise(at point: CGPoint) async -> Bool { guard let raised = state.raised else { return false }; set { $0.raises += 1 }; raised(self); return true }
     func focus(submitting: Bool) async -> Target { state.whenAsked?(self); return state.focus }
     func selection(at point: CGPoint) async -> Target? { state.selection }
@@ -171,11 +188,14 @@ final class FakeMind: @unchecked Sendable {
 
     var requests: [LiveRequest] { lock.withLockUnchecked { $0.requests } }
     func text(_ index: Int) -> String {
-        requests[index].fresh.flatMap(\.parts).compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n")
+        // On a busy Mac a test can get here before the request. It then fails, but takes no other test with it.
+        guard requests.indices.contains(index) else { return "" }
+        return requests[index].fresh.flatMap(\.parts).compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n")
     }
     /// The user's own words in this request, as separate messages.
     func words(_ index: Int) -> [String] {
-        requests[index].fresh.compactMap { item in
+        guard requests.indices.contains(index) else { return [] }
+        return requests[index].fresh.compactMap { item in
             guard case .user(let parts) = item, case .text(let text)? = parts.first, !text.hasPrefix("The Mac now") else { return nil }
             return text
         }

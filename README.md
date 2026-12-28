@@ -1,6 +1,6 @@
-# Volaire 0.15.0
+# Volaire 0.15.1
 
-It works while you talk, hears far better and has its own pointer.
+Like 0.15, with fewer missed clicks.
 
 This is an old version, kept to show how Volaire grew. **[Use the newest one](https://github.com/atatess/Volaire)**, which also fixes known problems of this one.
 

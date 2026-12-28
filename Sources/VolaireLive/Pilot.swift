@@ -1910,8 +1910,10 @@ public actor Pilot {
             try await wait(for: &aim, step, points, reply) { !$0.suggested }
             if aim.target.suggested { throw Refusal(reason: "a list of suggestions covers that place. Choose one or close it first") }
         }
-        if let below = try await beneath(step, aim.target, points, reply), let spot = spots.first, let lens = reply.scene.lens(spot.display) {
-            (spots, points, aim.target) = ([lens.spot(below.point)], [below.point], below.target)
+        var meant = try await beneath(step, aim.target, points, reply)
+        if meant == nil { meant = try await beside(step, aim.target, points, reply) }
+        if let meant, let spot = spots.first, let lens = reply.scene.lens(spot.display) {
+            (spots, points, aim.target) = ([lens.spot(meant.point)], [meant.point], meant.target)
             // From here on, this is the place that must not change.
             if !reply.isNamed, !reply.ran.contains(where: \.acts) { try await requireUnchanged(step, spots, since: reply.scene) }
         }
@@ -2151,6 +2153,53 @@ public actor Pilot {
             guard next.frame?.contains(place) == true, Self.isNamed(next, label) || isCanvas else { return nil }
             trace?("lower", "\(Int(lower)) points")
             return (point, next)
+        }
+        return nil
+    }
+
+    /// The model can miss a small link by a few points and hit the edge of its neighbour, such as “Hacker News” instead of “new”.
+    /// If the next thing to press beyond that edge is called just what the model wrote, that is the one it means.
+    /// Everything that is checked before a click is checked for that one. It is only guessed when a click there merely shows something.
+    private func beside(_ step: Step, _ target: Target, _ points: [CGPoint], _ reply: Reply) async throws -> (point: CGPoint, target: Target)? {
+        // A pop-up is often called by the value it shows, which is not among its names. A name such as “+” says too little.
+        guard case let .click(_, .left, 1, label, held) = step, held.isEmpty, !reply.isNamed, let place = points.first,
+              target.pid == world.frontPID, !target.unread, !target.sheet, Places.pressable(target.role), !Places.opensMenu(target.role), let own = target.extent ?? target.frame,
+              !target.names.isEmpty, target.names.allSatisfy({ !Wording.plain($0).isEmpty }), !Wording.answers(label) else { return nil }
+        let wanted = Label(label), words = " " + Wording.plain(label) + " "
+        // “Inbox” may well be the model's word for “Inbox, 12 unread”, and “new stories” for “new”.
+        guard words != "  ", !target.names.contains(where: { let own = " " + Wording.plain($0) + " "; return own != "  " && (own.contains(words) || words.contains(own)) }) else { return nil }
+        // Whoever hits the middle of something means it, whatever they call it.
+        let isRight = own.maxX - place.x <= place.x - own.minX, inside = isRight ? own.maxX - place.x : place.x - own.minX
+        guard inside >= 0, inside < min(own.width / 4, 24) else { return nil }
+        /// What is at `x`, if it is the one. An app that is slow to answer is not asked again.
+        func look(at x: Double, _ waited: inout Double) async throws -> (found: Target?, area: CGRect, goesOn: Bool) {
+            let asked = hostTime(), next = await world.target(at: CGPoint(x: x, y: place.y))
+            waited += hostTime() - asked
+            try proceed(reply)
+            guard !next.unread else { return (nil, .zero, false) }
+            guard next.pid == target.pid, next.page == target.page, next.window == target.window, !next.sheet else { return (nil, .zero, false) }
+            guard Places.pressable(next.role), let area = next.extent ?? next.frame, area != own else { return (nil, .zero, true) }
+            // Whatever comes first beyond the edge is the neighbour, and there is only one.
+            guard !Places.opensMenu(next.role), let fit = wanted.fit(next.names), fit < 2, Consequence.isHarmless(step, on: next) else { return (nil, area, false) }
+            return (next, area, false)
+        }
+        var waited = 0.0
+        // Chrome answers at once with what it found last, if that covers the place too, and looks properly only then. So it is asked twice.
+        for (gap, isAgain) in [(2.0, false), (2, true), (8, false), (8, true), (14, false), (14, true)] {
+            if isAgain { try await Task.sleep(for: .milliseconds(12)) }
+            guard waited < 0.3 else { return nil }
+            let first = try await look(at: isRight ? own.maxX + gap : own.minX - gap, &waited)
+            guard first.found != nil else { if first.goesOn { continue } else { return nil } }
+            // From here on it is known that the model means something else than what it would hit, so that is no longer clicked in any case.
+            let middle = CGPoint(x: first.area.midX, y: place.y)
+            guard reply.scene.shots.contains(where: { $0.lens.bounds.contains(middle) }), world.frontWindow?.contains(middle) != false else { throw Refusal(reason: "“\(label)” is beside that place and partly out of sight") }
+            // The model has not seen what is there now. This holds the second time as well.
+            if !reply.ran.contains(where: \.acts), try await !looks(as: reply.scene, in: first.area) { throw Refusal(reason: "the screen changed there after the picture was taken") }
+            // Read once more where it is clicked, so that nothing else can have taken its place since.
+            let last = try await look(at: middle.x, &waited)
+            guard let found = last.found, last.area == first.area else { throw Refusal(reason: "“\(label)” is beside that place and still moving. Look again") }
+            trace?("beside", "\(label) at \(Int(middle.x)),\(Int(middle.y)) instead of \(target.names.first ?? "")")
+            return (middle, found)
         }
         return nil
     }
