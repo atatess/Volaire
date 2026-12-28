@@ -15,7 +15,7 @@ struct LivePanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if case .confirming(let question, let id) = live.phase { confirm(question, id) }
+            if case .confirming(let question, let id, _) = live.phase { confirm(question, id) }
             else if compact { strip } else { compose }
         }
         .frame(width: compact ? Self.compactWidth : QuickPanel.width, alignment: .leading)
@@ -25,7 +25,7 @@ struct LivePanel: View {
         .onChange(of: desktop.goal) { desktop.typed() }
         .onChange(of: live.message) { _, text in announce(text) }
         .onChange(of: live.phase) { _, phase in
-            if case .confirming(let question, _) = phase { announce(question) }
+            if case .confirming(let question, _, _) = phase { announce(question) }
         }
     }
 
@@ -119,7 +119,7 @@ struct LivePanel: View {
     }
 
     private var prompt: String {
-        if voice.state == .on, voice.hearsOthers { return "Other sound is playing. Press \(desktop.keys.name(.summon) ?? "the shortcut"), then speak" }
+        if voice.state == .on, voice.hearsCall { return "In a call, say “Volaire” first or press \(desktop.keys.name(.summon) ?? "the shortcut")" }
         if live.running { return "Add or change something" }
         if live.phase == .asking { return voice.state == .on ? "Say or type your answer" : "Answer" }
         return voice.state == .on ? "Say or type what Volaire should do" : "What should Volaire do?"
@@ -231,10 +231,11 @@ struct LivePanel: View {
             else if let label = desktop.keys.label(.summon) { Text(verbatim: "\(label) to write") }
             Menu("More", systemImage: "ellipsis") {
                 Button("Workspace") { desktop.openWorkspace() }
+                if Voice.isPossible { Toggle("Keep listening", isOn: Binding { voice.staysOn } set: { voice.stayOn($0) }) }
                 if voice.languages.count > 1 {
-                    Menu("Voice language") {
+                    Menu("Voice languages") {
                         ForEach(voice.languages, id: \.locale.identifier) { language in
-                            Toggle(isOn: Binding { voice.language == language.locale } set: { _ in voice.choose(language.locale) }) {
+                            Toggle(isOn: Binding { language.used } set: { _ in voice.choose(language.locale) }) {
                                 Text(verbatim: Voice.name(language.locale) + (language.ready ? "" : " (download)"))
                             }
                         }

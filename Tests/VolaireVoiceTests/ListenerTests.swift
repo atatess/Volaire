@@ -42,7 +42,7 @@ import Testing
     guard await Scribe.isReady(Locale(identifier: "en-US")) else { return }
     let file = try SpokenFile("Open the calculator and add two numbers")
     let heard = OSAllocatedUnfairLock(initialState: [Heard]())
-    let listener = Listener(Locale(identifier: "en-TR"), names: ["Calculator"], ear: try FileEar([.init(file.url, after: 0.5)], silence: 2.5)) { new in
+    let listener = Listener([Locale(identifier: "en-TR")], names: ["Calculator"], ear: try FileEar([.init(file.url, after: 0.5)], silence: 2.5)) { new in
         heard.withLock { $0.append(new) }
     }
     try await listener.run()
@@ -57,23 +57,26 @@ import Testing
 @Test func aMicrophoneThatIsOffIsNoticed() async throws {
     guard await Scribe.isReady(Locale(identifier: "en-US")) else { return }
     let ear = try FileEar([], silence: 6, noise: 0, speed: 20)
-    await #expect(throws: VoiceIssue.microphone) { try await Listener(Locale(identifier: "en-US"), ear: ear) { _ in }.run() }
+    await #expect(throws: VoiceIssue.microphone) { try await Listener([Locale(identifier: "en-US")], ear: ear) { _ in }.run() }
 }
 
 @available(macOS 26, *)
 @Test func aLanguageThatIsNotThereIsNamed() async {
-    await #expect(throws: VoiceIssue.self) { try await Listener(Locale(identifier: "tlh"), ear: try FileEar([], silence: 1)) { _ in }.run() }
+    await #expect(throws: VoiceIssue.self) { try await Listener([Locale(identifier: "tlh")], ear: try FileEar([], silence: 1)) { _ in }.run() }
 }
 
 struct SpokenFile {
     static let isPossible = FileManager.default.isExecutableFile(atPath: "/usr/bin/say")
     let url: URL
 
-    init(_ text: String) throws {
+    /// The names of the voices that this Mac has.
+    static let voices: Set<String> = Set(AVSpeechSynthesisVoice.speechVoices().map(\.name))
+
+    init(_ text: String, voice: String = "Samantha") throws {
         url = FileManager.default.temporaryDirectory.appending(path: "volaire-\(UUID().uuidString).wav")
         let say = Process()
         say.executableURL = URL(filePath: "/usr/bin/say")
-        say.arguments = ["-v", "Samantha", "-o", url.path, "--data-format=LEI16@16000", text]
+        say.arguments = ["-v", voice, "-o", url.path, "--data-format=LEI16@16000", text]
         try say.run()
         say.waitUntilExit()
     }

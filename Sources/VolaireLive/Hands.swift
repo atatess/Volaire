@@ -408,6 +408,26 @@ enum Probe {
         }
     }
 
+    /// The innermost thing at `point`, which belongs to one of `windows`.
+    private static func reach(_ point: CGPoint, _ windows: [pid_t], _ dock: pid_t?) -> (error: AXError, element: AXUIElement?, pid: pid_t) {
+        func hit(_ element: AXUIElement) -> (error: AXError, element: AXUIElement?, pid: pid_t) {
+            AXUIElementSetMessagingTimeout(element, 0.2)
+            var found: AXUIElement?, pid: pid_t = 0
+            let error = AXUIElementCopyElementAtPosition(element, Float(point.x), Float(point.y), &found)
+            if let found { AXUIElementGetPid(found, &pid) }
+            return (error, found, pid)
+        }
+        // macOS itself knows which window takes a click, except when Volaire's panel is above it.
+        var answer = hit(AXUIElementCreateSystemWide())
+        if answer.error != .cannotComplete, answer.element == nil || answer.pid == getpid() {
+            for window in windows {
+                answer = hit(AXUIElementCreateApplication(window))
+                if answer.element != nil || window != dock { break }
+            }
+        }
+        return answer
+    }
+
     /// What a click at `point` would reach. The app always counts, even when it is too busy to say more.
     static func target(at point: CGPoint) async -> Target {
         let windows = windows(at: point)
@@ -417,21 +437,7 @@ enum Probe {
         var known = base(top.pid, name: top.app)
         known.unread = true
         return await limited(to: 0.35, otherwise: known) { [known] in
-            func hit(_ element: AXUIElement) -> (error: AXError, element: AXUIElement?, pid: pid_t) {
-                AXUIElementSetMessagingTimeout(element, 0.2)
-                var found: AXUIElement?, pid: pid_t = 0
-                let error = AXUIElementCopyElementAtPosition(element, Float(point.x), Float(point.y), &found)
-                if let found { AXUIElementGetPid(found, &pid) }
-                return (error, found, pid)
-            }
-            // macOS itself knows which window takes a click, except when Volaire's panel is above it.
-            var answer = hit(AXUIElementCreateSystemWide())
-            if answer.error != .cannotComplete, answer.element == nil || answer.pid == getpid() {
-                for window in windows {
-                    answer = hit(AXUIElementCreateApplication(window.pid))
-                    if answer.element != nil || window.pid != dock { break }
-                }
-            }
+            let answer = reach(point, windows.map(\.pid), dock)
             guard let element = answer.element, answer.pid != 0 else {
                 var target = known
                 target.unread = answer.error == .cannotComplete
@@ -446,6 +452,7 @@ enum Probe {
             if target.bundle == "com.apple.finder", target.names.isEmpty {
                 target.names = ["AXFilename", kAXValueAttribute].map { string(element, $0) }.filter { !$0.isEmpty }
             }
+            if target.bundle == "com.apple.finder", target.role != "AXMenuItem" { target.path = place(of: element)?.path(percentEncoded: false) }
             if target.names.isEmpty, Places.isText(target.role), let field = parts.last { target.caption = caption(of: field) }
             target.frame = frame(of: element)
             target.extent = parts.reversed().lazy.compactMap(frame(of:)).first { $0.height < 160 }
@@ -579,11 +586,59 @@ enum Probe {
         return frame
     }
 
+    /// Where a file in Finder is. In a list, only the name in its row knows.
+    private static func place(of element: AXUIElement) -> URL? {
+        func address(_ element: AXUIElement) -> URL? { (value(element, kAXURLAttribute) as? NSURL)?.filePathURL }
+        var node = element
+        for _ in 0..<4 {
+            if let found = address(node) { return found }
+            if string(node, kAXRoleAttribute) == kAXRowRole {
+                let cells = value(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
+                return cells.prefix(2).lazy.flatMap { value($0, kAXChildrenAttribute) as? [AXUIElement] ?? [] }.compactMap(address).first
+            }
+            guard let parent = Self.element(node, kAXParentAttribute) else { break }
+            node = parent
+        }
+        return nil
+    }
+
     /// The files that are selected in Finder.
     static func select(in app: AXUIElement, _ target: inout Target) {
+        if let list = element(app, kAXFocusedUIElementAttribute) { read(chosen(in: list), into: &target) }
+    }
+
+    private static func chosen(in list: AXUIElement) -> [AXUIElement] {
+        [kAXSelectedChildrenAttribute, kAXSelectedRowsAttribute].lazy.compactMap { value(list, $0) as? [AXUIElement] }.first { !$0.isEmpty } ?? []
+    }
+
+    /// The files that go along when the one at `point` is dragged: all that are selected in its list, if it is one of them. Its window
+    /// need not be in front, and it can be any of a hundred, so neither the keyboard nor its name can answer this.
+    static func selection(at point: CGPoint) async -> Target? {
+        let windows = windows(at: point).map(\.pid), dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+        return await limited(to: 0.4, otherwise: nil) {
+            guard let element = reach(point, windows, dock).element else { return nil }
+            return along(element)
+        }
+    }
+
+    static func along(_ item: AXUIElement) -> Target? {
+        var target = Target(), way = [item]
+        while way.count < 8, let parent = element(way[way.count - 1], kAXParentAttribute) { way.append(parent) }
+        for list in way.dropFirst() {
+            let chosen = chosen(in: list)
+            guard !chosen.isEmpty else { continue }
+            // Depending on the view, what is selected can be another part of the same file.
+            let limit = hostTime() + 0.1, own = place(of: item)
+            if chosen.contains(where: { one in way.contains { CFEqual($0, one) } })
+                || own != nil && chosen.contains(where: { hostTime() < limit && place(of: $0) == own }) { read(chosen, into: &target) }
+            else if hostTime() >= limit { return nil }
+            break
+        }
+        return target
+    }
+
+    private static func read(_ chosen: [AXUIElement], into target: inout Target) {
         let limit = hostTime() + 0.08
-        guard let list = element(app, kAXFocusedUIElementAttribute) else { return }
-        let chosen = [kAXSelectedChildrenAttribute, kAXSelectedRowsAttribute].lazy.compactMap { value(list, $0) as? [AXUIElement] }.first { !$0.isEmpty } ?? []
         let words = chosen.prefix(8).map { item -> [String] in
             var queue = [item], next = 0, names: [String] = []
             while next < queue.count, next < 12, hostTime() < limit {
@@ -594,7 +649,7 @@ enum Probe {
             return names
         }
         target.selected = words.flatMap(\.self)
-        target.files = words.prefix(3).compactMap(\.first)
+        target.files = words.compactMap(\.first)
         target.fileCount = chosen.count
     }
 
@@ -700,13 +755,16 @@ enum Probe {
             let subrole = string(current, kAXSubroleAttribute)
             if subrole == kAXSecureTextFieldSubrole { target.secure = true }
             if subrole == kAXFullScreenButtonSubrole || subrole == kAXZoomButtonSubrole { target.enlarges = true }
-            let names = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXPlaceholderValueAttribute]
+            var names = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXPlaceholderValueAttribute]
                 .map { string(current, $0) }
                 + (role == "AXStaticText" ? [string(current, kAXValueAttribute)] : [])
+            // The switches in System Settings have no name of their own, only a label beside them.
+            if role == "AXCheckBox", names[0].isEmpty, names[1].isEmpty { names[0] = caption(of: current) }
             target.names += names.filter { !$0.isEmpty && $0.count <= 200 && !target.names.contains($0) }
             let control = ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton",
                            "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXTabGroup", "AXMenuBarItem"].contains(role)
             if target.role.isEmpty || control { target.role = subrole == kAXSearchFieldSubrole ? "AXSearchField" : role }
+            if role == "AXCheckBox" { target.isOn = (value(current, kAXValueAttribute) as? NSNumber).map { $0.intValue == 1 } }
             if control { return parts }
             node = element(current, kAXParentAttribute)
         }

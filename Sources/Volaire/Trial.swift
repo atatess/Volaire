@@ -49,6 +49,10 @@ enum Trial {
         }
         /// A folder of request bodies to time, `CASE.TURN.json`, in place of tasks.
         var bench: String?
+        /// Cases of a bench that run at the same time. More than one is for answers, not for times.
+        var lanes: Int?
+        /// Checks the times of the Mac's own sound, which is what the echo filter needs. Plays something nobody can hear.
+        var echo: Bool?
         /// A picture that stands in for the Mac, so only the start of each task is timed and nothing is touched.
         var paper: String?
         var out: String
@@ -93,7 +97,7 @@ enum Trial {
     nonisolated private static let spoken = OSAllocatedUnfairLock(initialState: (start: 0.0, end: 0.0))
 
     static var voice: Voice {
-        let voice = Voice(defaults: UserDefaults(suiteName: "app.volaire.trial") ?? .standard, othersSound: { false }) {
+        let voice = Voice(defaults: UserDefaults(suiteName: "app.volaire.trial") ?? .standard, othersSound: { OtherSound() }) {
             let ear = OSAllocatedUnfairLock<[Double]>(initialState: [])
             let file = try FileEar(lines.map { .init(URL(fileURLWithPath: $0.file), after: $0.after ?? 0.3) }, silence: 600) {
                 let start = CACurrentMediaTime(), ends = ear.withLock { $0 }
@@ -153,10 +157,14 @@ enum Trial {
     }
 
     private static func run(_ plan: Plan, _ desktop: Desktop) async {
+        if plan.echo == true {
+            let found = await EchoCheck.run()
+            return log("echo", found.map { $0.sorted { $0.key < $1.key }.map { "\($0.key): \(String(format: "%.1f", $0.value))" }.joined(separator: " · ") } ?? "not possible now")
+        }
         await desktop.studio.resumed()
         guard desktop.studio.signedIn else { return log("abort", "not signed in") }
         log("models", desktop.studio.models.map(\.id).joined(separator: " "))
-        if let folder = plan.bench { return await bench(folder, desktop.studio.connection) }
+        if let folder = plan.bench { return await bench(folder, desktop.studio.connection, lanes: plan.lanes ?? 1) }
         if let picture = plan.paper { return await paper(picture, plan, desktop.studio) }
         guard desktop.trusted, desktop.screenAllowed else { return log("abort", "missing permission") }
         let live = desktop.live
@@ -209,7 +217,7 @@ enum Trial {
                     live.stop()
                     return log("abort", "the user is using the Mac")
                 }
-                if case .confirming(let question, let id) = live.phase {
+                if case .confirming(let question, let id, _) = live.phase {
                     log("asked", question)
                     try? await pause(0.6)
                     desktop.decide(task.allow ?? false, id: id)
@@ -283,7 +291,7 @@ enum Trial {
     }
 
     /// Times raw requests. Uses no mouse and no screen.
-    private static func bench(_ folder: String, _ connection: any PlanConnecting) async {
+    private static func bench(_ folder: String, _ connection: any PlanConnecting, lanes: Int) async {
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
         var cases: [(String, [Data])] = []
         for file in files {
@@ -291,7 +299,7 @@ enum Trial {
             guard let data = FileManager.default.contents(atPath: folder + "/" + file) else { continue }
             if cases.last?.0 == name { cases[cases.count - 1].1.append(data) } else { cases.append((name, [data])) }
         }
-        for (name, bodies) in cases {
+        @Sendable @MainActor func run(_ name: String, _ bodies: [Data]) async {
             do {
                 for (turn, result) in try await connection.live(after: nil).raw(bodies).enumerated() {
                     var row: [String: Any] = result
@@ -300,6 +308,12 @@ enum Trial {
                     if let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) { log("bench", String(decoding: data, as: UTF8.self)) }
                 }
             } catch { log("bench", "{\"case\":\"\(name)\",\"error\":\"\(error.localizedDescription)\"}") }
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for lane in 0..<max(lanes, 1) {
+                let mine = cases.enumerated().filter { $0.offset % max(lanes, 1) == lane }.map(\.element)
+                group.addTask { for (name, bodies) in mine { await run(name, bodies) } }
+            }
         }
         log("end", "")
     }

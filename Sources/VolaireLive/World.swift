@@ -36,6 +36,8 @@ public protocol World: Sendable {
     func command(_ path: [String]) async -> Command
     /// `submitting` also looks for the button that Return would press.
     func focus(submitting: Bool) async -> Target
+    /// The files that go along when the one at `point` is dragged. Nil when Finder did not say.
+    func selection(at point: CGPoint) async -> Target?
     /// Carries out one step. `points` are its places in global screen points.
     /// Returns the app that comes to the front when the step opens one.
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t?
@@ -84,6 +86,7 @@ public final class Desk: World {
     public func find(_ name: String, scrolling: Bool) async -> Found { await Probe.find(name, scrolling: scrolling) }
     public func command(_ path: [String]) async -> Command { await Probe.command(path) }
     public func focus(submitting: Bool) async -> Target { await Probe.focus(submitting: submitting) }
+    public func selection(at point: CGPoint) async -> Target? { await Probe.selection(at: point) }
     public func application(_ name: String) async -> URL? { await Hands.application(named: Hands.split(name).thing) }
     public func release() { hands.release() }
 

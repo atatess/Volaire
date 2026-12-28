@@ -19,9 +19,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.11.0</string>
+    <string>0.12.0</string>
     <key>CFBundleVersion</key>
-    <string>16</string>
+    <string>17</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Volaire listens while its panel shows the microphone, so you can speak instead of typing. The sound is turned into words on this Mac and never leaves it. The words are sent to ChatGPT, like the ones you type.</string>
     <key>NSScreenCaptureUsageDescription</key>

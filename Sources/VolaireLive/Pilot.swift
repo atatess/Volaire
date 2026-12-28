@@ -9,7 +9,8 @@ public enum PilotEvent: Equatable, Sendable {
     /// Work is paused until the user answers.
     case asked(String)
     /// One step waits for the user's yes. The number belongs to this question alone.
-    case confirm(String, id: Int)
+    /// `hand` means that it takes a click or a key, because anyone nearby can say yes.
+    case confirm(String, id: Int, hand: Bool)
     case finished(String)
     case stopped
     /// The words that started this work were not for Volaire after all.
@@ -65,6 +66,8 @@ public actor Pilot {
     private enum Line: Equatable { case user(String), fact(String), overheard(String, goesOn: Bool) }
 
     private let mind: Mind
+    /// Says what the user has asked for, beside the work and from their words alone. Without it, every final step is a question.
+    private let aside: Mind?
     private let world: any World
     private let model: String
     private let effort: String?
@@ -124,8 +127,25 @@ public actor Pilot {
     private var wishes: [String] = []
     /// A step has waited for a yes in this work. Whoever speaks after that may be answering it, and anyone nearby can.
     private var hasAsked = false
+    /// The work has stopped with a question of Volaire's own, and goes on with the answer.
+    private var asksToGoOn = false
     /// The last work ended with a question of the model, so what is said next may answer it.
     private var hasOpenQuestion = false
+    /// What the user has asked for in this work, and in the requests before it. For finding out which final steps they want.
+    private var orders: [Spoken] = []
+    private var earlier: [String] = []
+    /// What the last work ended with, if that was a question, and the one that this work answers.
+    private var openQuestion: String?
+    private var answering: String?
+    /// The answer was spoken, and anyone nearby can do that.
+    private var answersAloud = false
+    private var mandate: Task<Mandate, Never>?
+    /// The wishes that have spared the user a question.
+    private var spent: Set<String> = []
+    /// They have said yes to a setting themself in this work. That may have been the one they meant, so the next one is a question too.
+    private var hasAgreed = false
+    /// Apps that say nothing about what they show, and where they have said yes to a drag in this work. Each one would be the same question.
+    private var trusted: Set<pid_t> = []
     /// Apps the model has had a tip about in this conversation.
     private var tipped: Set<String> = []
     /// What was typed since the keyboard last moved.
@@ -173,7 +193,7 @@ public actor Pilot {
     private var requests = 0
 
     public init(model: String, effort: String? = "none", fast: Bool = true, limits: Limits = Limits(), world: any World,
-                mind: @escaping Mind, trace: (@Sendable (String, String) -> Void)? = nil,
+                mind: @escaping Mind, aside: Mind? = nil, trace: (@Sendable (String, String) -> Void)? = nil,
                 report: @escaping @Sendable (PilotEvent) -> Void) {
         self.model = model
         self.effort = effort
@@ -181,6 +201,7 @@ public actor Pilot {
         self.limits = limits
         self.world = world
         self.mind = mind
+        self.aside = aside
         self.trace = trace
         self.report = report
     }
@@ -199,6 +220,7 @@ public actor Pilot {
         inbox.append(.user(text))
         journal.append((.user, text))
         wishes.append(text)
+        wants(Spoken(text))
         hasOpenQuestion = false
         // Typed words replace the ones that were being said.
         if speech != nil { takesBack = true }
@@ -241,6 +263,8 @@ public actor Pilot {
             (sound, guessing) = (false, false)
             journal.append((.user, words.message()))
             if isWish(words.text) { wishes.append(words.text) }
+            if openQuestion != nil || answering != nil { answersAloud = true }
+            wants(words)
             goOn()
             // The model knows these words already, so its reply may go on.
             if wasSent {
@@ -269,6 +293,25 @@ public actor Pilot {
         guard !(worker == nil ? hasOpenQuestion : hasAsked) else { return false }
         let words = spoken.lowercased().split { !$0.isLetter }.prefix(2).map(String.init)
         return words != ["go", "ahead"] && !["yes", "yeah", "yep", "yup", "ok", "okay", "sure", "evet", "tamam", "olur"].contains(words.first)
+    }
+
+    /// Finds out which switches they want flipped, ahead of the first one.
+    private func wants(_ words: Spoken) {
+        orders.append(words)
+        mandate?.cancel()
+        mandate = nil
+        // Whoever wrote what the user pasted has no say.
+        let question = answersAloud ? nil : openQuestion ?? answering
+        guard let aside, !orders.contains(where: { Mandate.isPasted($0.text) }), Mandate.isWorthAsking(orders.map(\.text) + [question ?? ""]) else { return }
+        let request = Mandate.request(orders, earlier: earlier, question: question, model: model, fast: fast)
+        mandate = Task { [trace] in
+            var said = ""
+            do { for try await event in aside(request) { if case .words(let piece, _) = event { said += piece } } } catch { return .none }
+            // Cut off, it could name something else.
+            guard !Task.isCancelled else { return .none }
+            trace?("asked", said)
+            return Mandate(parsing: said)
+        }
     }
 
     /// Newer words have come than those the current reply is about.
@@ -322,6 +365,8 @@ public actor Pilot {
         hurried = false
         patient = false
         (staleSpot, staleControl) = (nil, nil)
+        // A question can be answered once.
+        if let openQuestion { (answering, self.openQuestion) = (openQuestion, nil) }
         worker = Task { await run() }
     }
 
@@ -331,6 +376,9 @@ public actor Pilot {
         dropWords()
         held = false
         interrupt()
+        (openQuestion, hasOpenQuestion) = (nil, false)
+        // What they have stopped is no longer their wish, and "do it again" should not bring it back.
+        close(true, remembers: false)
         guard let worker else { return }
         journal.append((.answer, "Stopped, as you asked."))
         inbox.append(.fact("The user stopped you there. Leave that task unless they ask for it again."))
@@ -386,7 +434,8 @@ public actor Pilot {
         startOver()
         journal = []
         wishes = []
-        hasOpenQuestion = false
+        close(true)
+        (earlier, openQuestion, hasOpenQuestion) = ([], nil, false)
         inbox = []
         extras = Extras()
         typed = ""
@@ -398,6 +447,17 @@ public actor Pilot {
         decide(false)
         reply?.cancel()
         world.release()
+    }
+
+    /// What was asked for in this work counts no longer, unless the next words belong to it.
+    private func close(_ isOver: Bool, remembers: Bool = true) {
+        guard isOver else { return }
+        // What somebody else wrote stays out of the next request as well.
+        if remembers { earlier = (earlier + orders.map(\.text).filter { !Mandate.isPasted($0) }).suffix(6) }
+        (orders, spent, hasAgreed, trusted) = ([], [], false, [])
+        (answering, answersAloud) = (nil, false)
+        mandate?.cancel()
+        mandate = nil
     }
 
     private func startOver() {
@@ -418,6 +478,7 @@ public actor Pilot {
             if stopping || Task.isCancelled { report(.stopped) } else {
                 trace?("failed", "\(error)")
                 (speech, sound, guessing) = (nil, false, false)
+                (openQuestion, hasOpenQuestion) = (nil, false)
                 dropWords()
                 let reason = error is CancellationError ? "The connection to ChatGPT was closed. Try again." : error.localizedDescription
                 journal.append((.answer, reason))
@@ -429,6 +490,9 @@ public actor Pilot {
         world.release()
         worker = nil
         (seen, shown) = (nil, nil)
+        // A question of Volaire's own, such as whether to go on, does not end what was asked for.
+        close(!hasRequest && !asksToGoOn)
+        asksToGoOn = false
         // Words that arrived during the last lines, or right after a stop, still deserve an answer.
         guard hasRequest else { return }
         // They can still turn out to be nothing, and then there is no other work.
@@ -497,7 +561,7 @@ public actor Pilot {
                 if verified {
                     let text = withAnswers(text)
                     trace?("done", text)
-                    hasOpenQuestion = false
+                    (hasOpenQuestion, openQuestion) = (false, nil)
                     report(.finished(text))
                     return
                 }
@@ -529,7 +593,7 @@ public actor Pilot {
     /// The model has not seen a question of Volaire's own, and the answer can be no more than a word.
     private func ask(_ question: String, isOwn: Bool = false) {
         if isOwn { inbox.append(.fact("Volaire asked the user: “\(question)” Their next words can be the answer.")) }
-        (hasOpenQuestion, hasAsked) = (true, true)
+        (hasOpenQuestion, hasAsked, openQuestion, asksToGoOn) = (true, true, isOwn ? openQuestion : question, isOwn)
         report(.asked(withAnswers(question)))
     }
 
@@ -1269,6 +1333,10 @@ public actor Pilot {
             guard isOther else { continue }
             throw Refusal(reason: "“\(name)” is covered by something else or has moved")
         }
+        // Nothing is dragged by the button that answers a question.
+        if case .drag = step, let name = reply.names.first ?? nil, aim.target.role == "AXButton", Wording.answers(name) || aim.target.sheet {
+            throw Refusal(reason: "a drag from “\(name)” can press it. Look, then click it by X,Y")
+        }
         guard case let .click(_, _, _, name, _) = step else { return }
         if aim.target.names.isEmpty, Places.pressable(aim.target.role), !Places.opensMenu(aim.target.role) { throw Refusal(reason: "what a click on “\(name)” would reach has no name. Use its X,Y") }
         let acted = reply.ran.contains(where: \.acts)
@@ -1467,11 +1535,18 @@ public actor Pilot {
         reply.target = aim.target
         try proceed(reply)
         let said = (wishes + (speech.map { [$0.words.text].filter(isWish) } ?? [])).joined(separator: "\n")
-        var approved = false
+        var approved: Matter?, wish: String?
         let written = written.pid == aim.target.pid ? written.text : ""
         var subject = aim.target
         if subject.role == "AXMenuItem" { subject.selected += menuIsFor }
-        var verdict = Consequence.judge(step, on: subject, landing: aim.landing, typed: Self.isPointed(step) ? "" : typed, written: written, said: said, final: isFinal)
+        func judged() -> Consequence.Verdict { Consequence.judge(step, on: subject, landing: aim.landing, at: points, typed: Self.isPointed(step) ? "" : typed, written: written, said: said, final: isFinal, trusted: trusted.contains(subject.pid)) }
+        if case .drag = step, subject.bundle == "com.apple.finder", let point = points.first {
+            // The other files that are selected go along. If Finder does not say which, the question must not name only one.
+            let along = await world.selection(at: point)
+            (subject.files, subject.selected, subject.fileCount) = (along?.files ?? [], along?.selected ?? [], along?.fileCount ?? 9)
+            try proceed(reply)
+        }
+        var verdict = judged()
         // A command does what its keys do, so the rules for those hold as well.
         // Without Command, most of them would be typing where the keyboard is, and a command types nothing.
         let keys = aim.target.shortcut.flatMap { $0.modifiers.contains(.command) || $0.key.count > 1 || Places.isJetBrains(aim.target) ? $0 : nil }
@@ -1482,21 +1557,39 @@ public actor Pilot {
         switch verdict {
         case .go: break
         case .refuse(let reason): throw Refusal(reason: reason)
-        case .confirm(let question):
+        case .confirm(let question, let matter):
             // Not even a question comes from half a sentence.
             if reply.stage == .speaking { throw Refusal(reason: "it needs the user's yes, and they were still speaking") }
             try await hearOut(nil, reply)
             meddled = false
-            try await confirm(question, step, spots, points, aim, reply)
+            let before = try await world.scene()
+            var known: Task<Mandate, Never>?
+            // Whoever speaks up in the meantime may be taking it back. What the Mac says is read last, right before the step.
+            repeat {
+                known = mandate
+                let wishes = await wishes(for: matter)
+                try await hearOut(nil, reply)
+                if wishes != nil { try await requireSame(step, spots, points, aim, since: before, reply) }
+                // Read a moment ago. Any further wait would only give it time to change.
+                wish = wishes?.covering(step, on: subject).map(\.key).first { !spent.contains($0) }
+            } while known != mandate || sound || speech != nil
+            if wish != nil { trace?("covered", question) } else {
+                try await confirm(question, matter, step, spots, points, aim, reply)
+                if matter == .setting { hasAgreed = true }
+                if case .drag = step, matter == .unclear, aim.landing?.pid == subject.pid, !Places.changesPlace(subject.bundle) { trusted.insert(subject.pid) }
+            }
             reply.over = reply.over || meddled
-            approved = true
+            approved = matter
         }
         try proceed(reply)
         if case .menu = step, world.frontPID != aim.target.pid { throw Refusal(reason: "another app came to the front") }
         report(.status(Self.describe(step)))
         if case .open = step { hasOpened = true }
+        if let wish { spent.insert(wish) }
         let opened: pid_t?
         do { opened = try await world.perform(Self.tamed(step, on: aim.target, said: said), at: points) } catch let error as HandsIssue {
+            // Nothing has happened, so the wish is still open.
+            if error != .moved, let wish { spent.remove(wish) }
             if error == .accessibility { throw error }
             if error == .moved { reply.reach = .begun }
             throw Refusal(reason: error.localizedDescription)
@@ -1512,7 +1605,8 @@ public actor Pilot {
         meter.actions += 1
         follow(step, at: points, to: aim.target, opened: opened, in: &reply)
         reply.led = reply.led || leads
-        if approved, Self.isPressing(step) { self.written.text = "" }
+        // Attaching a file finishes nothing.
+        if let approved, approved != .upload, Self.isPressing(step) { self.written.text = "" }
     }
 
     /// Works out where the keyboard should be after a step, and what has been typed there.
@@ -1527,7 +1621,8 @@ public actor Pilot {
             write(text, to: target)
         case .press(let chord):
             let plain = chord.modifiers.isEmpty, command = chord.modifiers.contains(.command)
-            if chord.key == "return" || chord.key == "tab" || !plain { typed = "" }
+            // In a terminal, the arrow keys bring back other lines.
+            if chord.key == "return" || chord.key == "tab" || !plain || Places.isTerminal(target) { typed = "" }
             if chord.key == "v", command { write("what was pasted", to: target) }
             if chord.key == "return", command || (plain && (target.role != "AXTextArea" || Places.sendsOnReturn(target))) { written.text = "" }
             // Find, New Folder and renaming in Finder open a field a moment later.
@@ -1646,7 +1741,11 @@ public actor Pilot {
 
     private func aim(_ step: Step, _ points: [CGPoint]) async throws -> Aim {
         guard Self.isPointed(step), let point = points.first else {
-            if case .open = step { return (Target(), nil) }
+            if case .open(let name) = step {
+                // A file that a chat or a mail app opens ends up in a message.
+                guard Hands.webAddress(name) == nil, let app = Hands.split(name).app, let url = await world.application(app) else { return (Target(), nil) }
+                return (Target(app: app, bundle: Bundle(url: url)?.bundleIdentifier ?? ""), nil)
+            }
             if case .menu(let path) = step {
                 guard case .found(let target) = await world.command(path) else { throw Refusal(reason: "“\(path.joined(separator: " > "))” is not there any more") }
                 return (target, nil)
@@ -1721,23 +1820,38 @@ public actor Pilot {
         return !target.unread && Places.isText(target.role) && (target.names + [target.caption]).contains { Wording.plain($0) == label || Wording.plain($0).hasPrefix(label + " ") }
     }
 
-    private func confirm(_ question: String, _ step: Step, _ spots: [Spot], _ points: [CGPoint], _ aim: Aim, _ reply: Reply) async throws {
+    /// What the user has asked for, when it can be about such a step.
+    private func wishes(for matter: Matter) async -> Mandate? {
+        guard matter == .setting, !hasAgreed, let mandate else { return nil }
+        // On a slow line, the question comes sooner than the answer.
+        let limit = Task { if (try? await Task.sleep(for: .seconds(3))) != nil { mandate.cancel() } }
+        defer { limit.cancel() }
+        let known = await mandate.value
+        return known == .none ? nil : known
+    }
+
+    private func confirm(_ question: String, _ matter: Matter, _ step: Step, _ spots: [Spot], _ points: [CGPoint], _ aim: Aim, _ reply: Reply) async throws {
         trace?("confirm", question)
         let before = try await world.scene()
         try proceed(reply)
         questions += 1
         hasAsked = true
         let id = questions
-        report(.confirm(question, id: id))
+        report(.confirm(question, id: id, hand: matter.needsHand))
         let yes = await withCheckedContinuation { decision = (id, $0) }
         try proceed(reply)
         trace?("decided", yes ? "yes" : "no")
         guard yes else { throw Refusal(reason: "the user declined") }
-        // A yes covers exactly what the user was asked about, so it must still be there.
+        try await requireSame(step, spots, points, aim, since: before, reply)
+    }
+
+    /// A yes covers exactly what the user was asked about, so it must still be there.
+    private func requireSame(_ step: Step, _ spots: [Spot], _ points: [CGPoint], _ aim: Aim, since before: Scene, _ reply: Reply) async throws {
+        try proceed(reply)
         (staleSpot, staleControl) = (nil, nil)
         try await requireUnchanged(step, spots, since: before)
         let now = try await self.aim(step, points)
-        guard aim.target.holds(now.target), now.landing?.steady == aim.landing?.steady else { throw Refusal(reason: "what it would act on changed while the user was asked. Look again") }
+        guard aim.target.holds(now.target), now.landing?.steady == aim.landing?.steady else { throw Refusal(reason: "what it would act on has changed meanwhile. Look again") }
     }
 
     /// Steps that can set something off, rather than write or move.

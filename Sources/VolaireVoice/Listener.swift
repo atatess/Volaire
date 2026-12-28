@@ -18,7 +18,7 @@ public protocol Listening: Sendable {
 @available(macOS 26, *)
 public actor Listener: Listening {
     private let ear: any Ear
-    private let language: Locale
+    private let languages: [Locale]
     private let names: [String]
     private var turns: Turns
     private var scribe: Scribe?
@@ -29,19 +29,20 @@ public actor Listener: Listening {
     private var newest = SuspendingClock.now
     private let report: @Sendable (Heard) -> Void
 
-    public init(_ language: Locale, names: [String] = [], ear: any Ear, limits: Turns.Limits = .init(), report: @escaping @Sendable (Heard) -> Void) {
-        self.language = language
+    /// Listens for all of these languages at once. The first one is expected.
+    public init(_ languages: [Locale], names: [String] = [], ear: any Ear, limits: Turns.Limits = .init(), report: @escaping @Sendable (Heard) -> Void) {
+        self.languages = languages
         self.names = names
         self.ear = ear
         self.report = report
-        turns = Turns(limits)
+        turns = Turns(limits, tongues: languages.count)
     }
 
     public func run() async throws {
         defer { ear.close() }
         // People speak right after the shortcut. What they say waits while the recogniser gets ready.
         async let open = ear.open()
-        let scribe = try await Scribe(language, names: names)
+        let scribe = try await Scribe(languages, names: names)
         self.scribe = scribe
         let reader = Task {
             for await written in scribe.written { self.wrote(written) }

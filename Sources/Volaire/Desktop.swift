@@ -70,6 +70,7 @@ final class Desktop: NSObject, NSWindowDelegate {
         }
         live.missed = { [weak self] in self?.summon() }
         live.yesKey = { [weak self] in self?.keys.name(.allow) }
+        live.hasCompany = { [weak self] in self?.voice.hasCompany == true }
         // Speech goes to the app underneath as well as to Volaire, so that is where the keyboard belongs.
         // Words out of a video must not take it away from someone who is about to type here.
         live.spoken = { [weak self] sure in
@@ -79,6 +80,8 @@ final class Desktop: NSObject, NSWindowDelegate {
         live.changed = { [weak self] in self?.worked($0) }
         voice.heard = { [weak self] in self?.hear($0) }
         voice.left = { [weak self] in self?.keep($0) }
+        voice.expect = { [weak self] in self?.live.expectWords() }
+        voice.judge = { [weak self] in self?.live.isAimed($0, sound: $1, before: $2) ?? Task { nil } }
         studio.signedOut = { [weak self] in
             // Without an account there is nobody to listen for, and nothing that would show it.
             self?.voice.drop()
@@ -202,7 +205,7 @@ final class Desktop: NSObject, NSWindowDelegate {
             if case .ended(let words) = heard { keep(words.text) }
             return
         }
-        live.hear(heard)
+        live.hear(heard, began: voice.began)
     }
 
     /// Leaves words in the field, so the user can send them or go on writing.

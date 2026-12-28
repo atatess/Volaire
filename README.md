@@ -1,6 +1,6 @@
-# Volaire 0.11.0
+# Volaire 0.12.0
 
-The first version you can talk to. It starts before your sentence ends.
+It works out which words are meant for it, understands Turkish and asks less often.
 
 This is an old version, kept to show how Volaire grew. **[Use the newest one](https://github.com/atatess/Volaire)**, which also fixes known problems of this one.
 

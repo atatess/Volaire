@@ -9,7 +9,12 @@ public final class Microphone: Ear, @unchecked Sendable {
         var sink: AsyncThrowingStream<[Int16], any Error>.Continuation?
         var changes: (any NSObjectProtocol)?
         var closed = false
+        var cleaner: Cleaner?
+        var playback: Playback?
     }
+
+    /// What the last microphone learned about the room. The next one is most likely in the same place.
+    private static let learned = OSAllocatedUnfairLock(initialState: EchoFilter())
 
     private let queue = DispatchQueue(label: "volaire.microphone", qos: .userInitiated)
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
@@ -28,7 +33,9 @@ public final class Microphone: Ear, @unchecked Sendable {
     public func open() async throws -> AsyncThrowingStream<[Int16], any Error> {
         guard await Self.allowed() else { throw VoiceIssue.denied }
         let (stream, sink) = AsyncThrowingStream<[Int16], any Error>.makeStream()
-        state.withLockUnchecked { $0.sink = sink }
+        let cleaner = Cleaner(Self.learned.withLock { $0 }) { sink.yield($0) }, playback = Playback(cleaner)
+        state.withLockUnchecked { ($0.sink, $0.cleaner, $0.playback) = (sink, cleaner, playback) }
+        playback.open()
         // Starting the hardware can take a while.
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
             queue.async { done.resume(with: Result { try self.start() }) }
@@ -45,8 +52,8 @@ public final class Microphone: Ear, @unchecked Sendable {
         guard !state.withLockUnchecked({ $0.closed }) else { throw CancellationError() }
         let engine = AVAudioEngine(), input = engine.inputNode, format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw VoiceIssue.microphone }
-        let sink = state.withLockUnchecked { $0.sink }, id = ObjectIdentifier(engine)
-        Self.tap(input, format) { sink?.yield($0) }
+        let cleaner = state.withLockUnchecked { $0.cleaner }, id = ObjectIdentifier(engine)
+        Self.tap(input, format) { cleaner?.heard($0, at: $1, now: AVAudioTime.seconds(forHostTime: mach_absolute_time())) }
         let changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
             // Another microphone was chosen or plugged in. The engine has stopped by now.
             guard let self else { return }
@@ -62,12 +69,12 @@ public final class Microphone: Ear, @unchecked Sendable {
     }
 
     /// Apart, so the block belongs to no actor: the system calls it on a thread of its own.
-    private static func tap(_ input: AVAudioInputNode, _ format: AVAudioFormat, _ give: @escaping @Sendable ([Int16]) -> Void) {
+    private static func tap(_ input: AVAudioInputNode, _ format: AVAudioFormat, _ give: @escaping @Sendable ([Int16], Double) -> Void) {
         let resampler = Resampler()
         // Without a format of its own. One that no longer fits the device would end the app.
-        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 50), format: nil) { buffer, _ in
+        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 50), format: nil) { buffer, time in
             let samples = resampler.convert(buffer)
-            if !samples.isEmpty { give(samples) }
+            if !samples.isEmpty { give(samples, AVAudioTime.seconds(forHostTime: time.isHostTimeValid ? time.hostTime : mach_absolute_time())) }
         }
     }
 
@@ -93,31 +100,51 @@ public final class Microphone: Ear, @unchecked Sendable {
 
     private func end() {
         stop()
-        state.withLockUnchecked { state in
-            defer { state.sink = nil }
-            return state.sink
-        }?.finish()
+        let (sink, cleaner, playback) = state.withLockUnchecked { state in
+            defer { (state.sink, state.cleaner, state.playback) = (nil, nil, nil) }
+            return (state.sink, state.cleaner, state.playback)
+        }
+        playback?.close()
+        if let learned = cleaner?.learned { Self.learned.withLock { $0 = learned } }
+        sink?.finish()
     }
 }
 
-/// Whether other apps are making or taking sound: music, a video or a call. A microphone hears all of that too.
-public enum OtherSound {
-    public static func isOn() -> Bool {
+/// The apps besides Volaire that are making or taking sound: music, a video or a call. A microphone hears all of that too.
+public struct OtherSound: Equatable, Sendable {
+    /// Bundle identifiers, or an empty text for a program that has none.
+    public var playing: [String], recording: [String]
+    public var isQuiet: Bool { playing.isEmpty && recording.isEmpty }
+
+    public init(playing: [String] = [], recording: [String] = []) { (self.playing, self.recording) = (playing, recording) }
+
+    public static func now() -> OtherSound {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
+        var size: UInt32 = 0, sound = OtherSound()
         let system = AudioObjectID(kAudioObjectSystemObject)
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return false }
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return sound }
         var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return false }
-        return processes.contains { process in
-            guard value(process, kAudioProcessPropertyPID).map({ pid_t(bitPattern: $0) != getpid() }) == true else { return false }
-            return value(process, kAudioProcessPropertyIsRunningOutput) == 1 || value(process, kAudioProcessPropertyIsRunningInput) == 1
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return sound }
+        for process in processes where value(process, kAudioProcessPropertyPID).map({ pid_t(bitPattern: $0) != getpid() }) == true {
+            let plays = value(process, kAudioProcessPropertyIsRunningOutput) == 1, records = value(process, kAudioProcessPropertyIsRunningInput) == 1
+            guard plays || records else { continue }
+            let app = name(process)
+            if plays { sound.playing.append(app) }
+            if records { sound.recording.append(app) }
         }
+        return sound
     }
 
     private static func value(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var value: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
         return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : nil
+    }
+
+    private static func name(_ process: AudioObjectID) -> String {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var name: Unmanaged<CFString>?, size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(process, &address, 0, nil, &size, &name) == noErr, let name else { return "" }
+        return name.takeRetainedValue() as String
     }
 }

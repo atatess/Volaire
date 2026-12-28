@@ -45,17 +45,19 @@ public struct LiveTool: Equatable, Sendable {
 public struct LiveRequest: Sendable {
     public var model: String
     public var instructions: String
-    public var tool: LiveTool
+    /// Without one, the model can only answer in words.
+    public var tool: LiveTool?
     public var effort: String?
     public var fast: Bool
     /// The conversation before `fresh`. It is sent only when the open connection cannot continue it.
     public var history: [LiveItem]
     public var fresh: [LiveItem]
-    /// Requests with the same number continue one conversation.
-    public var chain: Int
+    /// Requests with the same number continue one conversation. One without a number stands alone,
+    /// and can run beside the conversation without disturbing it.
+    public var chain: Int?
 
-    public init(model: String, instructions: String, tool: LiveTool, effort: String? = "none", fast: Bool = true,
-                history: [LiveItem] = [], fresh: [LiveItem], chain: Int) {
+    public init(model: String, instructions: String, tool: LiveTool? = nil, effort: String? = "none", fast: Bool = true,
+                history: [LiveItem] = [], fresh: [LiveItem], chain: Int? = nil) {
         self.model = model
         self.instructions = instructions
         self.tool = tool
@@ -118,7 +120,7 @@ public actor LiveClient {
 
     private struct Turn {
         let id: UUID
-        let chain: Int
+        let chain: Int?
         let continued: Bool
         let sink: AsyncThrowingStream<LiveEvent, any Error>.Continuation
         var reducer: LiveReducer
@@ -131,6 +133,8 @@ public actor LiveClient {
         var heard = Date()
         var ready = false
         var turn: Turn?
+        /// The last complete reply of a conversation. Only the socket that carried it can continue it.
+        var tail: (chain: Int, turn: UUID, response: String)?
         var free: Bool { ready && turn == nil }
     }
 
@@ -142,8 +146,6 @@ public actor LiveClient {
     private var opening: Task<Void, any Error>?
     private var closed = false
     var isClosed: Bool { closed }
-    /// The last complete reply. Only the socket that carried it can continue it.
-    private var tail: (chain: Int, line: Int, turn: UUID, response: String)?
     private var overHTTP: Bool
     private var refused: Set<Extra> = []
     /// Two names for the same speed setting. The plan's WebSocket knows only the older one.
@@ -263,9 +265,14 @@ public actor LiveClient {
         while true {
             try Task.checkCancellation()
             retire()
-            let continues = tail.flatMap { $0.chain == request.chain && lines[$0.line]?.free == true ? $0 : nil }
-            if let id = continues?.line ?? lines.filter(\.value.free).keys.min() {
-                return try await send(request, on: id, continuing: continues?.response)
+            if let chain = request.chain {
+                // Only the newest conversation goes on.
+                for (id, line) in lines where line.tail.map({ $0.chain != chain }) == true { lines[id]?.tail = nil }
+            }
+            let free = lines.filter(\.value.free)
+            // A question on its own leaves the socket of the conversation alone.
+            if let id = free.first(where: { $0.value.tail != nil && request.chain != nil })?.key ?? free.filter({ $0.value.tail == nil }).keys.min() {
+                return try await send(request, on: id, continuing: lines[id]?.tail?.response)
             }
             try await connect()
         }
@@ -289,7 +296,8 @@ public actor LiveClient {
         }
         lines[id]?.turn = Turn(id: turn, chain: request.chain, continued: previous != nil, sink: sink,
                                reducer: LiveReducer(maxBytes: settings.maxReplyBytes))
-        tail = nil
+        // Two replies cannot continue the same one, so the conversation has no end until this one is complete.
+        if request.chain != nil { for id in lines.keys { lines[id]?.tail = nil } }
         replenish()
         checkAlive(id, turn)
         do {
@@ -304,7 +312,8 @@ public actor LiveClient {
 
     /// The server cannot be told to stop, so an unwanted reply ends with its connection.
     private func abandon(_ turn: UUID, on id: Int) {
-        if tail?.turn == turn { tail = nil }
+        // It was complete, but nobody has all of it.
+        if lines[id]?.tail?.turn == turn { lines[id]?.tail = nil }
         guard lines[id]?.turn?.id == turn else { return }
         drop(id, CancellationError())
         replenish()
@@ -412,7 +421,7 @@ public actor LiveClient {
         case .completed(var usage, let response):
             usage.continued = turn.continued
             lines[id]?.turn = nil
-            if let response { tail = (turn.chain, id, turn.id, response) }
+            if let response, let chain = turn.chain { lines[id]?.tail = (chain, turn.id, response) }
             turn.sink.yield(.finished(usage))
             turn.sink.finish()
         case .failed(let error):
@@ -458,7 +467,6 @@ public actor LiveClient {
 
     private func drop(_ id: Int, _ error: any Error) {
         guard let line = lines.removeValue(forKey: id) else { return }
-        if tail?.line == id { tail = nil }
         line.task.cancel(with: .goingAway, reason: nil)
         line.turn?.sink.finish(throwing: error)
     }
@@ -526,16 +534,15 @@ public actor LiveClient {
 
     private func body(for request: LiveRequest, items: [LiveItem]) -> Body {
         Body(model: request.model, instructions: request.instructions,
-             input: items.map { Self.item($0, tool: request.tool.name) },
+             input: items.map { Self.item($0, tool: request.tool?.name) },
              // The plan accepts a custom tool only inside a namespace.
-             tools: [.init(name: Self.namespace, description: "This Mac.",
-                           tools: [.init(name: request.tool.name, description: request.tool.description)])],
+             tools: request.tool.map { [.init(name: Self.namespace, description: "This Mac.", tools: [.init(name: $0.name, description: $0.description)])] },
              store: false,
              service_tier: request.fast && !refused.contains(.service_tier) ? tiers.first : nil,
              reasoning: refused.contains(.reasoning) ? nil : request.effort.map { .init(effort: $0) })
     }
 
-    private static func item(_ item: LiveItem, tool: String) -> Body.Item {
+    private static func item(_ item: LiveItem, tool: String?) -> Body.Item {
         func content(_ parts: [LivePart]) -> [Body.Part] {
             parts.map { part in
                 switch part {
@@ -579,7 +586,7 @@ public actor LiveClient {
         let model: String
         let instructions: String
         let input: [Item]
-        let tools: [Namespace]
+        let tools: [Namespace]?
         let parallel_tool_calls = false
         let store: Bool
         var stream: Bool?

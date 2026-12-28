@@ -20,6 +20,7 @@ public enum VoiceIssue: Error, Equatable, LocalizedError {
 ///
 /// Two recognisers listen to the same sound. Dictation is first: it writes word by word, knows the names it is given
 /// and speaks many languages. The other one is slower and better at grammar, and only a few languages have it.
+/// Somebody who speaks two languages is listened to in both, because the sound itself does not say which one it is.
 @available(macOS 26, *)
 public actor Scribe {
     public static let rate = 16_000.0
@@ -28,22 +29,27 @@ public actor Scribe {
     private let input: AsyncStream<AnalyzerInput>.Continuation
     private let source: AsyncStream<AnalyzerInput>
     private let format: AVAudioFormat
-    private let dictation: DictationTranscriber
-    private let speech: SpeechTranscriber?
+    private let dictations: [DictationTranscriber]
+    private let speeches: [(tongue: Int, reader: SpeechTranscriber)]
     private var readers: [Task<Void, Never>] = []
     public nonisolated let written: AsyncStream<Written>
     private let sink: AsyncStream<Written>.Continuation
 
     /// `names` are words that sound like others, such as the names of apps.
-    public init(_ language: Locale, names: [String] = []) async throws {
-        guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: language) else { throw VoiceIssue.language(Self.name(language)) }
-        guard await Self.isReady(locale) else { throw VoiceIssue.missing(Self.name(locale)) }
-        dictation = Self.dictation(locale)
-        if let same = await SpeechTranscriber.supportedLocale(equivalentTo: language), same.language.languageCode == locale.language.languageCode,
-           await SpeechTranscriber.installedLocales.contains(where: { $0.identifier(.bcp47) == same.identifier(.bcp47) }) {
-            speech = SpeechTranscriber(locale: same, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])
-        } else { speech = nil }
-        let modules: [any SpeechModule] = [dictation] + (speech.map { [$0] } ?? [])
+    public init(_ languages: [Locale], names: [String] = []) async throws {
+        var dictations: [DictationTranscriber] = [], speeches: [(tongue: Int, reader: SpeechTranscriber)] = []
+        for (index, language) in languages.enumerated() {
+            guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: language) else { throw VoiceIssue.language(Self.name(language)) }
+            guard await Self.isReady(locale) else { throw VoiceIssue.missing(Self.name(locale)) }
+            dictations.append(Self.dictation(locale))
+            if let same = await SpeechTranscriber.supportedLocale(equivalentTo: language), same.language.languageCode == locale.language.languageCode,
+               await SpeechTranscriber.installedLocales.contains(where: { $0.identifier(.bcp47) == same.identifier(.bcp47) }) {
+                speeches.append((index, SpeechTranscriber(locale: same, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])))
+            }
+        }
+        guard !dictations.isEmpty else { throw VoiceIssue.language("your language") }
+        (self.dictations, self.speeches) = (dictations, speeches)
+        let modules: [any SpeechModule] = dictations + speeches.map { $0.reader as any SpeechModule }
         analyzer = SpeechAnalyzer(modules: modules, options: .init(priority: .userInitiated, modelRetention: .processLifetime))
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules),
               format.sampleRate == Self.rate, format.channelCount == 1, format.commonFormat == .pcmFormatInt16 else { throw VoiceIssue.unsupported }
@@ -60,21 +66,24 @@ public actor Scribe {
 
     public func start() async throws {
         let sink = sink
-        readers.append(Task { [dictation] in
-            do {
-                for try await result in dictation.results {
-                    sink.yield(Written(.first, String(result.text.characters), from: result.range.start.seconds, to: result.range.end.seconds,
-                                       settled: result.isFinal, settledUntil: result.resultsFinalizationTime.seconds))
-                }
-            } catch {}
-            sink.finish()
-        })
-        if let speech {
+        for (tongue, dictation) in dictations.enumerated() {
+            readers.append(Task {
+                do {
+                    for try await result in dictation.results {
+                        sink.yield(Written(.first, String(result.text.characters), from: result.range.start.seconds, to: result.range.end.seconds, settled: result.isFinal,
+                                           settledUntil: result.resultsFinalizationTime.seconds, tongue: tongue, sure: result.isFinal ? Self.sureness(of: result.text) : nil))
+                    }
+                } catch {}
+                // Without the first one there is nothing left to go by.
+                if tongue == 0 { sink.finish() }
+            })
+        }
+        for (tongue, speech) in speeches {
             readers.append(Task {
                 do {
                     for try await result in speech.results {
                         sink.yield(Written(.second, String(result.text.characters), from: result.range.start.seconds, to: result.range.end.seconds,
-                                           settled: result.isFinal, settledUntil: result.resultsFinalizationTime.seconds))
+                                           settled: result.isFinal, settledUntil: result.resultsFinalizationTime.seconds, tongue: tongue))
                     }
                 } catch {}
             })
@@ -110,7 +119,18 @@ public actor Scribe {
 
     private static func dictation(_ locale: Locale) -> DictationTranscriber {
         DictationTranscriber(locale: locale, contentHints: [.shortForm], transcriptionOptions: [.punctuation],
-                             reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [])
+                             reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [.transcriptionConfidence])
+    }
+
+    /// The mean over all letters. Nil when it does not say.
+    private static func sureness(of text: AttributedString) -> Double? {
+        var letters = 0.0, sum = 0.0
+        for run in text.runs {
+            guard let sure = run.transcriptionConfidence, sure.isFinite else { continue }
+            let count = Double(text.characters[run.range].count)
+            (letters, sum) = (letters + count, sum + sure * count)
+        }
+        return letters > 0 ? sum / letters : nil
     }
 
     /// Whether macOS has the language already. Loading one takes a download from Apple.

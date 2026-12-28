@@ -273,6 +273,7 @@ final class SeeingWorld: World, @unchecked Sendable {
     func target(at point: CGPoint) async -> Target { Target(pid: 1, app: "Slides", bundle: "test.slides", role: "AXButton", names: ["Next"]) }
     func raise(at point: CGPoint) async -> Bool { false }
     func focus(submitting: Bool) async -> Target { Target(pid: 1, app: "Slides", bundle: "test.slides", role: "AXTextField") }
+    func selection(at point: CGPoint) async -> Target? { Target() }
     func release() {}
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? {
         lock.withLockUnchecked { $0.steps.append((step, hostTime())); $0.watch.expect() }

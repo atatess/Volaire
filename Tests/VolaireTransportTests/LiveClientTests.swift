@@ -214,6 +214,33 @@ struct LiveClientTests {
         #expect(Set(server.origins).count == 2)
     }
 
+    @Test func aQuestionOnItsOwnLeavesTheConversationAlone() async throws {
+        let server = try await SocketServer { body, count in
+            let isAside = body["tools"] == nil
+            return [.pause(isAside ? 150 : 20), says(isAside ? "yes" : "x"), completes("resp_\(count)")]
+        }
+        defer { server.stop() }
+        let client = LiveClient(token: "t", settings: settings(server.url))
+        let aside = LiveRequest(model: "gpt-test-terra", instructions: "Judge", fresh: [.user([.text("this?")])])
+        _ = try await collect(client, request("one"))
+        // Before, during and after a turn of the conversation.
+        #expect(try await collect(client, aside).0 == "yes")
+        async let during = collect(client, aside)
+        try await Task.sleep(for: .milliseconds(40))
+        let (_, second) = try await collect(client, request("two", history: [.user([.text("one")])]))
+        #expect(second.continued)
+        #expect(try await during.0 == "yes")
+        let (_, third) = try await collect(client, request("three", history: [.user([.text("one")])]))
+        #expect(third.continued)
+        let sent = server.requests
+        #expect(sent.count == 5)
+        #expect(sent[1]["previous_response_id"] == nil && sent[2]["previous_response_id"] == nil)
+        #expect(sent[3]["previous_response_id"] as? String == "resp_1" && sent[4]["previous_response_id"] as? String == "resp_4")
+        #expect(server.origins[3] == server.origins[0] && server.origins[1] != server.origins[0])
+        #expect(server.origins[2] == server.origins[1])
+        await client.close()
+    }
+
     @Test func noticesAConnectionThatDiedWhileItRested() async throws {
         let server = try await SocketServer(answersPings: false) { _, count in count == 1 ? [] : [says("ok"), completes("r")] }
         defer { server.stop() }

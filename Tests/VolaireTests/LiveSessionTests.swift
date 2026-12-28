@@ -52,6 +52,7 @@ final class StillWorld: World, @unchecked Sendable {
     func find(_ name: String, scrolling: Bool) async -> Found { .none }
     func command(_ path: [String]) async -> Command { .silent }
     func focus(submitting: Bool) async -> Target { Target(app: "Fixture", role: "AXTextField") }
+    func selection(at point: CGPoint) async -> Target? { Target() }
     func release() {}
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? {
         state.withLockUnchecked { $0.steps.append(step) }
@@ -270,9 +271,9 @@ private func mind(_ replies: [String: String], slow: Duration = .zero) -> Mind {
         let live = try await session(mind(["send both": "click 10,10 Send\nclick 60,60 Send"]), world: world, reading: 1)
         live.submit("send both")
         try await until { if case .confirming = live.phase { true } else { false } }
-        guard case .confirming(_, let first) = live.phase else { return }
+        guard case .confirming(_, let first, _) = live.phase else { return }
         live.decide(true, id: first)
-        #expect(live.phase == .confirming("Press “Send” in Mail?", id: first), "Nobody can have read it yet")
+        #expect(live.phase == .confirming("Press “Send” in Mail?", id: first, hand: false), "Nobody can have read it yet")
         try await Task.sleep(for: .milliseconds(1020))
         live.decide(true, id: first)
         #expect(live.phase == .working)

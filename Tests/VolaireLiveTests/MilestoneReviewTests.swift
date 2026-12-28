@@ -120,26 +120,26 @@ import Testing
 
     @Test func theMailShortcutSaysWhichMessage() {
         let mail = Target(app: "Mail", bundle: "com.apple.mail", window: "Offer for Kuzey", role: "AXTextArea")
-        #expect(Consequence.judge(.press(Chord("d", [.command, .shift])), on: mail) == .confirm("Send the message in Mail (Offer for Kuzey)?"))
+        #expect(Consequence.judge(.press(Chord("d", [.command, .shift])), on: mail).question == "Send the message in Mail (Offer for Kuzey)?")
     }
 
     @Test func questionsSayWhoAndWhere() {
         let chat = Target(app: "Slack", bundle: "com.tinyspeck.slackmacgap", role: "AXTextArea", names: ["Message to Bob"])
-        #expect(Consequence.judge(.press(Chord("return")), on: chat, typed: "On my way") == .confirm("Send “On my way” in “Message to Bob” in Slack?"))
+        #expect(Consequence.judge(.press(Chord("return")), on: chat, typed: "On my way").question == "Send “On my way” in “Message to Bob” in Slack?")
         let friend = Target(app: "Messages", bundle: "com.apple.MobileSMS", window: "Ada", role: "AXTextField", names: ["iMessage"])
-        #expect(Consequence.judge(.press(Chord("return")), on: friend, typed: "hi") == .confirm("Send “hi” in “iMessage” in Messages (Ada)?"))
-        #expect(Consequence.judge(Self.click("Buy now"), on: Self.page("Lamp – Shop", "AXButton", ["Buy now"]))
-            == .confirm("Press “Buy now” in Google Chrome, on “Lamp – Shop”?"))
-        #expect(Consequence.judge(Self.click("Send"), on: Self.page("Plans", "AXButton", ["Upgrade plan"]))
-            == .confirm("Press “Upgrade plan” (Send) in Google Chrome, on “Plans”?"))
+        #expect(Consequence.judge(.press(Chord("return")), on: friend, typed: "hi").question == "Send “hi” in “iMessage” in Messages (Ada)?")
+        #expect(Consequence.judge(Self.click("Buy now"), on: Self.page("Lamp – Shop", "AXButton", ["Buy now"])).question
+            == "Press “Buy now” in Google Chrome, on “Lamp – Shop”?")
+        #expect(Consequence.judge(Self.click("Send"), on: Self.page("Plans", "AXButton", ["Upgrade plan"])).question
+            == "Press “Upgrade plan” (Send) in Google Chrome, on “Plans”?")
         var finder = Target(app: "Finder", bundle: "com.apple.finder", role: "AXOutline")
         let delete = Step.press(Chord("delete", [.command]))
-        #expect(Consequence.judge(delete, on: finder) == .confirm("Move what is selected in Finder to the Trash?"))
+        #expect(Consequence.judge(delete, on: finder).question == "Move what is selected in Finder to the Trash?")
         finder.files = ["b.pdf"]
-        #expect(Consequence.judge(delete, on: finder) == .confirm("Move “b.pdf” to the Trash?"))
+        #expect(Consequence.judge(delete, on: finder).question == "Move “b.pdf” to the Trash?")
         finder.files = ["a", "b", "c"]
         finder.fileCount = 9
-        #expect(Consequence.judge(delete, on: finder) == .confirm("Move “a”, “b”, “c” and 6 more to the Trash?"))
+        #expect(Consequence.judge(delete, on: finder).question == "Move “a”, “b”, “c” and 6 more to the Trash?")
     }
 
     @Test func aPageIsNamedWithoutItsBrowser() {
@@ -249,23 +249,15 @@ import Testing
         #expect(asks(Consequence.judge(Self.click(name), on: Self.box(name), said: "Yaz ama ayarlara dokunma")))
     }
 
-    @Test(arguments: ["Turn automatic lists off in Pages", "Disable list detection", "In the settings of Pages, stop it from making lists", "Pages ayarlarından listeleri kapat", "Automatically detect lists: I don't want that",
-                      "Turn it on.\nThen write the letter", "Uncheck the box for lists", "Leave the text alone and disable lists"])
-    func aSettingTheUserAskedForIsChanged(said: String) {
-        #expect(Consequence.judge(Self.click("Automatically detect lists"), on: Self.box("Automatically detect lists"), said: said) == .go)
-    }
-
-    /// Each of these once switched the question off.
-    @Test(arguments: ["Leave the settings alone and type this text", "Keep the settings unchanged", "Make no changes to the settings", "Don't turn off anything", "Do not disable anything", "Dont change any settings",
-                      "Ayarlara karışma", "Ayarlar aynı kalsın", "Ändere die Einstellungen nicht", "Turn this text into a list on page 2", "Switch to Pages and write a note on whales", "Yarın 9 için alarm ayarla",
-                      "Tercihen bugün gönder", "Write a letter about disabled parking"])
-    func otherWordsDoNotAskForASetting(said: String) {
-        #expect(asks(Consequence.judge(Self.click("Use smart quotes and dashes"), on: Self.box("Use smart quotes and dashes"), said: said)))
-    }
-
-    /// "Downloads" is in many requests that have nothing to do with a check box of that name.
-    @Test func oneWordIsNotEnough() {
-        #expect(asks(Consequence.judge(Self.click("Downloads"), on: Self.box("Downloads"), said: "Move the invoice from Downloads to the Desktop")))
+    @Test(arguments: ["Automatically detect lists", "the automatically detect list switch", "Automatically detect lists setting"])
+    func aSettingTheUserNamedIsChanged(asked: String) {
+        func changes(_ name: String, _ bundle: String = "com.apple.systempreferences") -> Bool {
+            var box = Self.box(name, app: "System Settings", bundle: bundle, window: "Keyboard")
+            box.isOn = true
+            return !Mandate(parsing: "setting: \(asked) = off").covering(Self.click(name), on: box).isEmpty
+        }
+        // An app can call its switches whatever it likes.
+        #expect(changes("Automatically detect lists") && !changes("Use smart quotes and dashes") && !changes("Automatically detect lists", "com.apple.iWork.Pages"))
     }
 
     @Test(arguments: [("settings.py — mysite", "Match Case"), ("Add settings page by ada · Pull Request #12", "Viewed"), ("Settings redesign – Todoist", "Draw the icons"), ("Dietary preferences survey - Google Chrome", "Vegan")])
@@ -281,7 +273,6 @@ import Testing
     @Test func settingsOfTheMacAndOfPages() {
         let mac = Self.box("Low Power Mode", app: "System Settings", bundle: "com.apple.systempreferences", window: "Battery", settings: false)
         #expect(asks(Consequence.judge(Self.click("Low Power Mode"), on: mac, said: "How is my battery?")))
-        #expect(Consequence.judge(Self.click("Low Power Mode"), on: mac, said: "Use low power mode") == .go)
         let site = Self.box("Compact view", app: "Google Chrome", bundle: "com.google.Chrome", window: "Settings - Notes - Google Chrome", settings: false)
         #expect(asks(Consequence.judge(Self.click("Compact view"), on: site, said: "Find my oldest note")))
     }
@@ -715,6 +706,7 @@ private final class TwoDisplays: World, @unchecked Sendable {
     func target(at point: CGPoint) async -> Target { await inner.target(at: point) }
     func raise(at point: CGPoint) async -> Bool { await inner.raise(at: point) }
     func focus(submitting: Bool) async -> Target { await inner.focus(submitting: submitting) }
+    func selection(at point: CGPoint) async -> Target? { Target() }
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? { try await inner.perform(step, at: points) }
     func release() {}
 }

@@ -541,7 +541,7 @@ struct PilotTests {
         await pilot.decide(true)
         #expect(await eventually { log.ended })
         #expect(world.state.steps.isEmpty)
-        #expect(mind.text(1).contains("changed while the user was asked"))
+        #expect(mind.text(1).contains("has changed meanwhile"))
     }
 
     @Test func aLongTaskGoesOnWhenTheUserSaysSo() async {

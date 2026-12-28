@@ -126,13 +126,37 @@ import os
         #expect(world.steps.count == 2 && asked.words.dropFirst().allSatisfy(\.isEmpty))
     }
 
-    @Test func aSpokenYesNeverCountsAndANoAlwaysDoes() async throws {
+    @Test func aSpokenYesCountsOnlyWhereItCanOnlyBeTheUsers() async throws {
+        let send = Target(app: "Mail", bundle: "com.apple.mail", role: "AXButton", names: ["Send"]), buy = Target(app: "Shop", bundle: "test.shop", role: "AXButton", names: ["Buy now"])
+        for (target, words, after, company, counts) in [
+            (send, Words("Yes."), 1.0, false, true), (send, Words("evet", other: "Evet."), 1, false, true), (send, Words("okay", other: "OK"), 1, false, true),
+            // It was said before anyone could have read the question, other sound is on, or it may have been the opposite.
+            (send, Words("Yes."), 0.1, false, false), (send, Words("Yes."), 1, true, false), (send, Words("go ahead", other: "don't go ahead"), 1, false, false), (send, Words("evet", other: "hayır"), 1, false, false),
+            // Anyone nearby can say it.
+            (buy, Words("Yes."), 1, false, false),
+        ] {
+            let world = StillWorld()
+            world.point(at: target)
+            let (live, _) = try await session(["click 10,10 \(target.names[0])"], world: world)
+            live.hasCompany = { company }
+            live.submit("do it")
+            try await until { if case .confirming = live.phase { true } else { false } }
+            live.hear(.began, began: Date(timeIntervalSinceNow: after))
+            live.hear(.paused(words))
+            live.hear(.ended(words))
+            if counts { try await until { !live.running } } else { try await Task.sleep(for: .milliseconds(60)) }
+            #expect(world.steps.count == (counts ? 1 : 0) && live.hint.isEmpty == counts, "\(target.names) \(words) \(after) \(company)")
+            live.stop()
+        }
+    }
+
+    @Test func aYesThatCameTooEarlyDoesNotCountAndANoAlwaysDoes() async throws {
         let world = StillWorld()
         world.point(at: Target(app: "Mail", bundle: "com.apple.mail", role: "AXButton", names: ["Send"]))
         let (live, asked) = try await session(["click 10,10 Send"], world: world)
         live.submit("send it")
         try await until { if case .confirming = live.phase { true } else { false } }
-        live.hear(.began)
+        live.hear(.began, began: Date(timeIntervalSinceNow: -5))
         for words in ["Yes.", "Yes, send it!", "Go ahead", "Evet"] {
             live.hear(.paused(Words(words)))
             live.hear(.ended(Words(words)))
@@ -392,7 +416,32 @@ import os
 
     private func voice(_ other: Bool = false, _ ear: @escaping @MainActor () throws -> any Ear) -> Voice {
         let name = "volaire.test.\(UUID().uuidString)"
-        return Voice(defaults: UserDefaults(suiteName: name)!, othersSound: { other }, ear: ear)
+        return Voice(defaults: UserDefaults(suiteName: name)!, othersSound: { OtherSound(playing: other ? ["com.spotify.client"] : []) }, ear: ear)
+    }
+
+    @Test func theUsersLanguagesAreHeardWithoutASetting() {
+        let voice = voice { throw VoiceIssue.microphone }
+        func one(_ name: String, _ ready: Bool = true) -> Voice.Language { .init(locale: Locale(identifier: name), ready: ready, used: false) }
+        func used() -> [String] { voice.languages.filter(\.used).map(\.locale.identifier) }
+        voice.arrange([one("tr_TR"), one("en_US")])
+        #expect(used() == ["tr_TR", "en_US"] && voice.language?.identifier == "tr_TR")
+        // One that the Mac has yet to load is offered, but not listened for.
+        voice.arrange([one("tr_TR", false), one("en_US")])
+        #expect(used() == ["en_US"] && voice.language?.identifier == "en_US" && voice.languages.count == 2)
+        // More than three cost too much.
+        voice.arrange([one("tr_TR"), one("en_US"), one("de_DE"), one("fr_FR")])
+        #expect(used() == ["tr_TR", "en_US", "de_DE"])
+        // What the user left out stays out.
+        voice.choose(Locale(identifier: "en_US"))
+        #expect(used() == ["tr_TR", "de_DE"])
+        voice.arrange([one("tr_TR"), one("en_US"), one("de_DE")])
+        #expect(used() == ["tr_TR", "de_DE"])
+        // One always stays, and if the chosen ones are gone, another takes their place.
+        voice.choose(Locale(identifier: "de_DE"))
+        voice.choose(Locale(identifier: "tr_TR"))
+        #expect(used() == ["tr_TR"])
+        voice.arrange([one("tr_TR", false), one("en_US")])
+        #expect(used() == ["en_US"])
     }
 
     @Test func theMicrophoneOpensOnlyOnceTheUserWantsVoice() async throws {
@@ -562,10 +611,9 @@ import os
         voice.hear(.paused(Words("Open Notes")))
         voice.drop()
         voice.hear(.words("Open Notes and write"))
+        #expect(voice.ignores && !voice.hearsCall)
         voice.hear(.ended(Words("Open Notes and write")))
         #expect(heard == [.began, .paused(Words("Open Notes"))])
-        // Nothing else is playing, so the panel must not say so.
-        #expect(voice.ignores && !voice.hearsOthers)
         voice.hear(.began)
         voice.hear(.ended(Words("Again")))
         #expect(heard.last == .ended(Words("Again")))

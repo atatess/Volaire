@@ -71,6 +71,7 @@ private final class Blank: World, @unchecked Sendable {
     func find(_ name: String, scrolling: Bool) async -> Found { .none }
     func command(_ path: [String]) async -> Command { .silent }
     func focus(submitting: Bool) async -> Target { button }
+    func selection(at point: CGPoint) async -> Target? { Target() }
     func release() {}
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? { done.withLock { $0.append("\(step)") }; return nil }
 }

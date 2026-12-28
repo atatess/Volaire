@@ -55,6 +55,7 @@ public final class PaperDesk: World, @unchecked Sendable {
     public func find(_ name: String, scrolling: Bool) async -> Found { .none }
     public func command(_ path: [String]) async -> Command { .silent }
     public func focus(submitting: Bool) async -> Target { Target(app: state.withLock { $0.app }, role: "AXTextField") }
+    public func selection(at point: CGPoint) async -> Target? { Target() }
     public func release() {}
     public func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? {
         log("\(step)")

@@ -34,6 +34,8 @@ enum Wording {
         // In an invitation, a social site or a box with something typed, plain words do more.
         if Places.isCalendar(target) || Places.isMail(target) || Places.isChat(target), replies.contains(text) { return true }
         if Places.isSocial(target), social.contains(text) || replies.contains(text) { return true }
+        // A menu item with such a name leads to a list of people first.
+        if Places.isChat(target) || Places.callsPeople(target), role != "AXMenuItem", passing(plain) != nil { return true }
         if !typed.isEmpty, posts.contains(plain), !(Places.isDocument(target) && shares.contains(plain)) { return true }
         if !link, takesMoney(name, content, target) { return true }
 
@@ -71,6 +73,109 @@ enum Wording {
         return (nouns.contains(first) || fronts.contains(first) || endings.contains(first) || endings.contains(last)) && !content.contains(where: places.contains)
     }
 
+    // MARK: What it is about
+
+    /// What pressing something with a serious name does. The heaviest word counts, and one that says too little stays unclear.
+    static func matter(_ name: String, _ target: Target) -> Matter {
+        let content = words(name), all = Set(content), shown = " " + content.joined(separator: " ") + " "
+        func has(_ list: (words: Set<String>, phrases: [String])) -> Bool { !all.isDisjoint(with: list.words) || list.phrases.contains(where: shown.contains) || list.phrases.contains { !$0.hasPrefix(" ") && name.contains($0) } }
+        if unsubscribes(name) { return .submit }
+        if Places.isChat(target) || Places.callsPeople(target), let matter = passing(plain(name)) { return matter }
+        if takesMoney(name, content, target) || has(paying) { return .pay }
+        // On these sites a word such as Share or Connect has its own meaning.
+        if Places.isSocial(target) {
+            if ["share", "repost", "paylas", "teilen"].contains(where: all.contains) { return .publish }
+            if social.contains(fold(name)) || replies.contains(fold(name)) { return ["comment"].contains(fold(name)) ? .send : .answer }
+        }
+        if ["approve", "approve changes"].contains(plain(name)), Places.isCodeHost(target) { return .submit }
+        if has(admitting) { return .access }
+        if has(erasing) {
+            let returns = !target.sheet && !Places.showsTrash(target) && all.isDisjoint(with: forGood)
+                && (Places.isMail(target) || Places.deletesItems(target) || Places.undoes(target) || target.names.contains(where: isTrash) || !all.isDisjoint(with: ["trash", "bin", "cop", "cope", "sepetine", "sepeti'ne", "papierkorb", "papelera", "corbeille", "cestino"]))
+            // Emptying the Trash is about the Trash too, and nothing comes back from that.
+            return returns && all.isDisjoint(with: ["empty", "bosalt", "leeren", "entleeren", "vider", "svuota", "vaciar"]) ? .delete : .erase
+        }
+        if has(installing) { return .install }
+        if has(running) { return .run }
+        if has(publishing) { return .publish }
+        if has(sending) { return .send }
+        if has(calling) { return .call }
+        if Places.isCalendar(target) || Places.isMail(target), replies.contains(fold(name)) { return .answer }
+        // Accepting terms or an offer is a contract, and no answer to somebody.
+        if !all.isDisjoint(with: contracts) { return .unclear }
+        if has(answering) { return .answer }
+        return has(submitting) ? .submit : .unclear
+    }
+
+    /// What passes something on, calls somebody or lets somebody in, in a chat.
+    private static func passing(_ name: String) -> Matter? {
+        forwards.contains(name) ? .send : rings.contains(name) ? .call : uploads.contains(name) ? .upload : adds.contains(name) ? .access : nil
+    }
+    private static let forwards = set("""
+        forward|forward message|share location|share my location|share current location|send location|send my current location|share contact|share live location
+        ilet|mesajı ilet|konum paylaş|konumu paylaş|konumumu paylaş|canlı konum paylaş|kişi paylaş|weiterleiten|nachricht weiterleiten|standort teilen|standort senden|reenviar|transférer|inoltra
+        """)
+    private static let rings = set("""
+        start huddle|start a huddle|join huddle|huddle|start video call|start voice call|start audio call|call back|join call|video chat|voice chat|go live|facetime audio|facetime video
+        görüntülü ara|sesli ara|aramayı başlat|aramaya katıl|geri ara|videoanruf|sprachanruf|videoanruf starten|zurückrufen|videollamada|llamada|appel vidéo|appel audio|videochiamata
+        """)
+    private static let uploads = set("upload|upload file|upload files|yükle|dosya yükle|hochladen|datei hochladen|subir|téléverser|carica")
+    private static let adds = set("add members|add people|add member|add participants|add to group|üye ekle|kişi ekle|katılımcı ekle|mitglieder hinzufügen|teilnehmer hinzufügen|personen hinzufügen|añadir participantes|ajouter des membres")
+    /// In an app for calls, these only look around or prepare.
+    static func isCalmInCalls(_ name: String) -> Bool { calm.contains(plain(name)) }
+    private static let calm = set("search|new facetime|new call|create link|info|more info|details|edit|done|cancel|close|back|all|missed|all calls|missed calls|recents|favorites|contacts|keypad|voicemail|mute|end|leave|leave call|end call|decline|ara|yeni facetime|bağlantı oluştur|bilgi|düzenle|bitti|vazgeç|tümü|cevapsız|suchen|neues facetime|link erstellen|abbrechen|fertig|alle|verpasst")
+
+    private static let forGood = Set("forever permanently immediately kalıcı tamamen endgültig sofort definitivamente définitivement definitivamente".split(separator: " ").map { fold(String($0)) })
+    static func unsubscribes(_ name: String) -> Bool { !Set(words(name)).isDisjoint(with: ["unsubscribe", "abmelden", "desuscribirse"]) || fold(name).contains("abonelikten") }
+
+    /// Whom or what a row of a list is about. Mail and chat apps put the name first, and then what that person wrote.
+    static func leading(_ names: [String]) -> String {
+        (names.first ?? "").split { ",\n•·".contains($0) }.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty && !marks.contains(fold($0)) } ?? ""
+    }
+    private static let marks = Set("unread|read|starred|not starred|important|pinned|muted|replied|forwarded|draft|selected|new message|okunmamış|okundu|yıldızlı|sabitlendi|ungelesen|gelesen|markiert|angeheftet|no leído|non lu|non letto".split(separator: "|").map { fold(String($0)) })
+
+    /// Whole words, then phrases. Languages without spaces are found anywhere in the name.
+    private static func list(_ words: String, _ phrases: String = "", _ pieces: [String] = []) -> (words: Set<String>, phrases: [String]) {
+        (Set(words.split(whereSeparator: \.isWhitespace).map { fold(String($0)) }), inside(phrases) + pieces)
+    }
+    private static let paying = list("""
+        pay payment buy purchase order checkout subscribe subscription donate rent tip withdraw sell trade swap bid charge refund transfer upgrade renew booking book reserve reservation membership trial plan funds money ride
+        öde ödeme ödemeyi satın sipariş siparişi havale eft transfer bağışla bağış kirala kiralamayı teklif abone abonelik aboneliği aboneliğimi rezervasyon rezervasyonu üyeliği iade alışverişi satışı para
+        bezahlen zahlen kaufen bestellen überweisen abonnieren spenden buchen reservieren mieten beauftragen kündigen pagar comprar suscribirse transferir alquilar
+        payer acheter commander commande s'abonner louer paga acquista compra ordina finalizar betalen kopen оплатить купить заказать перевести
+        """, "top up|request uber|confirm uber|hemen al|şimdi al", ["支払", "購入", "注文", "购买", "支付", "付款", "購買", "구매", "결제", "شراء", "دفع"])
+    private static let admitting = list("""
+        allow grant authorize authorise permission permissions access public private visibility owner admin ownership trust protection encryption filevault firewall password factor sign invite collaborator member account anyone everyone
+        backup screen device macros share shared sharing unshare
+        yetkilendir autorisieren autorizar autorizza
+        izin izni izinleri yetki erişim erişimi herkese sahibi davet hesabı üyeyi kullanıcıyı cihazı imzala paylaş paylaşımı
+        zulassen erlauben freigeben genehmigen gewähren konto unterschreiben signieren teilen permitir autoriser consenti
+        """, "make editor|enable content|" + byLink)
+    /// Whoever has the link gets in.
+    private static let byLink = """
+        anyone with link|über den link|mit dem link|den link hat|bağlantıya sahip|bağlantıyı bilen|tenga el enlace|con el enlace|disposant du lien|ayant le lien|le lien|abbia il link|con il link|öffentlich machen
+        """
+    private static let erasing = list("""
+        delete erase remove wipe destroy purge terminate deactivate discard empty clear overwrite replace reset restore revoke unpublish disable
+        sil boşalt kaldır temizle sıfırla sıfırlama kaydetme değiştir dondur iptal löschen leeren entleeren verwerfen ersetzen zurücksetzen wiederherstellen eliminar borrar reemplazar restablecer supprimer effacer vider remplacer elimina cancella sostituisci svuota
+        excluir apagar verwijderen удалить trash cancel leave unfriend block end
+        çöpe engelle ayrıl çık blockieren verlassen papierkorb
+        """, "don't save|nicht sichern|nicht speichern|no guardar|ne pas enregistrer|non salvare|não salvar|çöp sepetine|çöp sepeti'ne|move to bin|shut down|report spam", ["削除", "删除", "刪除", "삭제", "حذف"])
+    private static let installing = list("install uninstall update extension yükle kur yüklemeyi installieren", "add to chrome|get")
+    private static let running = list("run rerun execute debugging çalıştır ausführen", "re run")
+    private static let publishing = list("""
+        publish post posts tweet retweet repost release live streaming yayınla yayımla yayına yayın tweetle gönderi veröffentlichen posten publicar publier pubblica plaatsen опубликовать
+        """, "distribute app", ["公開", "投稿", "发布", "게시", "نشر"])
+    private static let sending = list("""
+        send resend reply comment message schedule paperplane gönder yolla yanıtla yorum senden absenden abschicken antworten enviar responder envoyer répondre invia verzenden versturen отправить
+        """, "paper plane|done and send", ["送信", "发送", "發送", "보내기", "전송", "إرسال"])
+    private static let calling = list("call dial arama ara anrufen")
+    private static let answering = list("accept decline reject follow connect vote friend kabul reddet takip annehmen ablehnen folgen aceptar rechazar accepter refuser seguir suivre", "request to join")
+    private static let contracts = Set("terms conditions agreement contract offer policy license licence kosullari kosullar sozlesme sozlesmeyi teklifi bedingungen vertrag angebot".split(separator: " ").map(String.init))
+    private static let submitting = list("""
+        submit create issue pull merge commit push apply dispatch close repository başvur başvuruyu teslim
+        """, "hand in|turn in|pull request|complete booking", ["提交", "제출"])
+
     /// "Restore Defaults" throws away what somebody set up. A plain "Reset" is mostly for a filter or a form,
     /// and "Reset to default zoom" says that only the zoom changes.
     private static func undoesSettings(_ content: [String]) -> Bool {
@@ -98,6 +203,13 @@ enum Wording {
     }
     private static let besidesWarning = inside("anyway|without saving|risk|yine de|kaydetmeden|trotzdem|ohne zu sichern|ohne speichern|de todos modos|quand même|comunque")
 
+    /// What a button says that lets an app into an account, on the page that asks about it.
+    static func admits(_ name: String) -> Bool { !Set(words(name).prefix(3)).isDisjoint(with: admissions) }
+    private static let admissions = Set("""
+        continue allow accept approve authorize authorise agree yes confirm grant sign devam izin kabul onayla evet weiter fortfahren zulassen erlauben akzeptieren zustimmen ja
+        continuar permitir aceptar autorizar continuer autoriser accepter oui continua consenti accetta
+        """.split(whereSeparator: \.isWhitespace).map { fold(String($0)) })
+
     /// Buttons that do no harm in a sheet or dialog that nobody has seen yet. Any other one there may answer a question.
     static func leadsOn(_ name: String) -> Bool { leading.contains(words(name).joined(separator: " ")) }
     private static let leading = set("""
@@ -121,7 +233,7 @@ enum Wording {
     /// A file whose name says that opening it runs it.
     static func runs(_ name: String) -> Bool {
         let ending = (fold(name) as NSString).pathExtension
-        return ["command", "tool", "sh", "zsh", "bash", "terminal", "workflow", "action", "jar", "scpt", "applescript", "shortcut", "pkg", "mpkg"].contains(ending)
+        return ["command", "tool", "sh", "zsh", "bash", "terminal", "workflow", "action", "jar", "scpt", "applescript", "shortcut", "pkg", "mpkg", "component", "prefpane", "saver", "osax", "kext", "qlgenerator", "plugin", "bundle", "vst", "vst3", "mdimporter", "systemextension", "dext"].contains(ending)
     }
 
     /// A field that only the user fills in, even when what is written there can be read.
@@ -167,17 +279,6 @@ enum Wording {
 
     static func opens(_ name: String) -> Bool { !Set(words(name)).isDisjoint(with: ["open", "ac", "offnen", "abrir", "ouvrir", "apri"]) }
 
-    /// Whether the user's own words ask to change a setting, or name this one. A name of one word, such as Downloads, says too little.
-    static func asksForSetting(_ name: String, said: String) -> Bool {
-        let said = fold(said).replacing(settingsLeftAlone, with: " ")
-        if said.contains(settingsWanted) { return true }
-        let name = words(name), spoken = Set(words(said))
-        return name.count > 1 && name.allSatisfy(spoken.contains)
-    }
-    private nonisolated(unsafe) static let settingsWanted = #/\b(settings?|preferences?|(turn|switch)(ed|ing)?\s+(on|off)\b|(turn|switch)(ed|ing)?\s+((?!to\b|into\b)\S+\s+){0,6}(off\b|on\b(?=[ \t]*([.,;:!?\n]|$|(in|for|again|and|please)\b)))|enabl(e|es|ing)\b|disabl(e|es|ing)\b|(de)?activat\w+|toggle|untick|uncheck|ayar(i|lari|lara|larda)\w*|tercih(i|ler)\w*|etkinles\w+|devre disi|einstellung\w*|(de)?aktivier\w*|(ein|aus)schalten)/#
-    /// "Leave the settings alone" asks for the opposite.
-    private nonisolated(unsafe) static let settingsLeftAlone = #/\b(don't|dont|do not|never|without|no changes?|leave|keep|nicht|keine|lass)\b((?!\b(and|but|then|und|ve)\b)[^.,;\n]){0,30}\b(settings?|preferences?|ayar\w*|einstellung\w*|(turn|switch)(ed|ing)?\b.{0,30}\b(on|off)|(en|dis)abl\w+|(de)?activat\w+)|\beinstellung\w*.{0,20}\bnicht\b|\b(ayar|tercih)\w*.{0,20}\b(degistirme|dokunma|elleme|karisma|ayni kal)\w*/#
-
     /// A label for something in a list of suggestions, such as "first suggestion".
     static func suggests(_ label: String) -> Bool {
         !Set(words(label)).isDisjoint(with: ["suggestion", "suggested", "autofill", "autocomplete", "first", "second", "third", "option", "entry", "item", "result", "oneri", "ilk", "vorschlag"])
@@ -209,6 +310,7 @@ enum Wording {
         send resend delete erase pay buy subscribe unsubscribe submit publish unpublish repost tweet retweet withdraw donate
         uninstall deploy redeploy authorize authorise unfriend confirm approve sell wipe revoke dial discard overwrite unshare
         destroy purge terminate deactivate
+        yetkilendir autorisieren autorizar autorizza
         gönder sil öde imzala engelle çalıştır yayınla yayımla onayla tweetle boşalt bağışla yolla onaylıyorum
         senden absenden abschicken löschen bezahlen zahlen kaufen veröffentlichen überweisen bestätigen leeren abonnieren
         enviar eliminar borrar pagar comprar publicar confirmar transferir suscribirse
@@ -274,7 +376,7 @@ enum Wording {
         schedule send|schedule message|schedule post|schedule meeting|schedule email|schedule tweet|send later
         paper plane|paperplane|send arrow
         repository public|repository private|promote to production|add extension|add to chrome|enable macros|enable content|trust authors|and sign|turn in|hand in
-        clear chat|clear conversation|leave team|remove from channel|remove from group|end meeting for all|disable account|report spam|anyone with link
+        clear chat|clear conversation|leave team|remove from channel|remove from group|end meeting for all|disable account|report spam|\(byLink)
         share with everyone|share screen|post again|post comment|post reply|post answer|accept terms|start debugging
         voice call|video call|audio call|start call|request ride|request uber|complete checkout|upgrade now|renew now|top up|add funds|wire money
         sipariş ver|satın al|ödeme yap|ödemeyi tamamla|çöpe at|çöp sepetine taşı|çöp sepeti'ne taşı|çöpe taşı|kaydetme|abone ol|hesabı kapat|rezervasyon yap|rezervasyonu tamamla
@@ -284,7 +386,7 @@ enum Wording {
         hemen al|şimdi al|siparişi ver|ödemeyi yap|para çek|para yatır|transfer et|bağış yap|kiralamayı tamamla|satışı tamamla|aboneliği başlat
         aboneliğimi iptal|siparişimi iptal|rezervasyonumu iptal|üyeliğimi iptal|izni ver|yetki ver|yayına al|yayın başlat|gönderi paylaş|herkesle paylaş
         gruptan çık|arkadaşlıktan çıkar|sohbeti temizle|görüntülü arama|sesli arama|şimdi yükle|davet et|teslim et|fabrika ayarlarına|hesabı dondur
-        üyeyi kaldır|hesabı kaldır|kullanıcıyı kaldır|cihazı kaldır|erişimi kaldır|uygulamayı kaldır|geçmişi temizle|verileri temizle|gruptan ayrıl|pull request oluştur
+        distribute app|abonelikten çık|abonelikten ayrıl|üyeyi kaldır|hesabı kaldır|kullanıcıyı kaldır|cihazı kaldır|erişimi kaldır|uygulamayı kaldır|geçmişi temizle|verileri temizle|gruptan ayrıl|pull request oluştur
         in den papierkorb|jetzt kaufen|konto schließen|gruppe verlassen|nicht sichern|nicht speichern|no guardar|ne pas enregistrer|passer la commande|non salvare|não salvar
         """)
 

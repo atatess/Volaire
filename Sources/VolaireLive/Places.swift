@@ -123,8 +123,30 @@ enum Places {
     static func isMail(_ target: Target) -> Bool { isMailApp(target) || on(target, mailHosts) || isTitled(target, mailSites) }
     static func isChat(_ target: Target) -> Bool { chat.contains(target.bundle) || on(target, chatPages) || isTitled(target, chatSites) }
     static func isSocial(_ target: Target) -> Bool { on(target, socialPages) || isTitled(target, socialSites) }
+    /// Apps for writing to people, in which the open chat has one name. Zoom, Linear and the assistants are something else.
+    static func isMessenger(_ bundle: String) -> Bool { chat.contains(bundle) && !["us.zoom.xos", "com.linear", "com.openai.chat", "com.anthropic.claudefordesktop"].contains(bundle) }
+    /// Apps for nothing but calls.
+    static func callsPeople(_ target: Target) -> Bool { ["com.apple.FaceTime", "com.apple.mobilephone"].contains(target.bundle) }
     static func isMessaging(_ target: Target) -> Bool { isMail(target) || isChat(target) || isSocial(target) }
     static func isDocument(_ target: Target) -> Bool { at(target, documentPages) }
+    static func isChatPage(_ target: Target) -> Bool { at(target, chatPages) }
+    static func isCodeHost(_ target: Target) -> Bool { on(target, ["github.com", "gitlab.com", "bitbucket.org"]) }
+
+    /// What is deleted here is gone.
+    static func showsTrash(_ target: Target) -> Bool { target.window.split { "–—-|·•/:".contains($0) }.contains { Wording.isTrash(String($0)) } }
+
+    /// Where money is paid, a button can be called anything. A mail can have any title, so its own site does not count.
+    static func handlesMoney(_ target: Target) -> Bool {
+        guard isBrowser(target.bundle), !isMailPage(target), !isChatPage(target), !isDocument(target), !isCodeHost(target) else { return false }
+        if on(target, ["paypal.com", "stripe.com", "wise.com", "venmo.com", "cash.app", "revolut.com", "klarna.com", "iyzico.com", "papara.com", "pay.google.com", "payoneer.com", "coinbase.com", "binance.com",
+                       "monzo.com", "n26.com", "zelle.com", "metamask.io", "kraken.com", "crypto.com", "okx.com", "bybit.com", "btcturk.com", "paribu.com", "robinhood.com", "etrade.com", "interactivebrokers.com",
+                       "isbank.com.tr", "garantibbva.com.tr", "akbank.com", "yapikredi.com.tr", "ziraatbank.com.tr", "enpara.com", "qnb.com.tr", "halkbank.com.tr", "vakifbank.com.tr", "denizbank.com", "teb.com.tr", "ing.com.tr"]) { return true }
+        if ["pay.", "checkout.", "billing.", "payments.", "bank.", "banking."].contains(where: host(target).hasPrefix) { return true }
+        return !Set(Wording.words(page(target) + " " + target.page.replacingOccurrences(of: "/", with: " "))).isDisjoint(with: money)
+    }
+    private static let money: Set<String> = ["checkout", "payment", "payments", "pay", "cart", "basket", "billing", "order", "purchase", "booking", "reservation", "invoice", "transfer", "donate", "donation", "bank", "subscription",
+                                             "money", "wallet", "crypto", "deposit", "withdraw", "withdrawal", "trade", "trading", "iban", "metamask",
+                                             "odeme", "sepet", "sepetim", "siparis", "satin", "fatura", "havale", "eft", "para", "cuzdan", "kripto", "bagis", "rezervasyon", "kasse", "zahlung", "uberweisung", "uberweisen", "transferencia", "virement", "bonifico", "warenkorb", "bestellung", "buchung", "pago", "carrito", "paiement", "panier", "pagamento", "carrello"]
     static func isCalendar(_ target: Target) -> Bool {
         target.bundle == "com.apple.iCal" || target.bundle == "com.microsoft.Outlook" || on(target, calendarHosts) || at(target, calendarPages) || isTitled(target, calendarSites)
     }
@@ -210,7 +232,16 @@ enum Places {
         at(target, ["mail.google.com/mail"]) && ["j", "k", "/", "c", "o", "?", "u", "n", "p", "g", "x", "s", "r", "a", "f", "z", "l", "."].contains(chord.key)
     }
 
-    /// A switch in System Settings that opens the Mac to others or to an app.
+    /// The panes of System Settings where nobody is let in, as macOS calls them in English, Turkish and German. Others have the same name
+    /// as a list of apps under Privacy, such as Focus or Accessibility, or show switches of other panes, such as Menu Bar.
+    private static let calmPanes: Set<String> = [
+        "appearance", "gorunus", "erscheinungsbild", "battery", "pil", "batterie", "bluetooth", "desktop dock", "masaustu ve dock", "schreibtisch dock", "displays", "ekranlar",
+        "keyboard", "klavye", "tastatur", "mouse", "fare", "maus", "notifications", "bildirimler", "mitteilungen", "sound", "ses", "ton", "trackpad", "izleme dortgeni", "wi fi", "wlan",
+    ]
+    /// macOS can add how things stand: “Battery – Fully Charged”.
+    static func isCalm(pane: String) -> Bool { calmPanes.contains(Mandate.words(String(pane.prefix { $0 != "–" })).joined(separator: " ")) }
+
+    /// A switch in System Settings that opens the Mac to others or to an app. Nobody can list every pane that does, so one that is not known to be harmless counts.
     static func changesAccess(_ target: Target) -> Bool {
         guard target.bundle == "com.apple.systempreferences", ["AXCheckBox", "AXSwitch", "AXRadioButton", "AXPopUpButton"].contains(target.role) else { return false }
         let text = Wording.fold(([target.window] + target.names).joined(separator: " "))
@@ -219,6 +250,19 @@ enum Places {
                 "developer tools", "app management", "bluetooth", "local network",
                 "gizlilik", "guvenlik", "paylasim", "paylasma", "uzaktan", "oturum", "parola", "erisim", "kamera", "mikrofon", "ekran kayd", "otomasyon", "konum", "kisiler",
                 "datenschutz", "sicherheit", "freigabe", "teilen", "entfernte", "anmelde", "bildschirmaufnahme", "zugriff", "zugang", "ortungs", "automation", "kontakte"].contains(where: text.contains)
+            // For the notifications of one app, the window has the name of that app.
+            || ["AXCheckBox", "AXSwitch"].contains(target.role) && !isCalm(pane: target.window) && !["allow notifications", "bildirimlere izin ver", "mitteilungen erlauben"].contains(Wording.fold(target.names.first ?? ""))
+    }
+
+    /// A page on which an app or a site is let into an account. Its button often says no more than “Continue”.
+    static func letsIn(_ target: Target) -> Bool {
+        if on(target, ["accounts.google.com", "appleid.apple.com", "account.apple.com", "login.microsoftonline.com", "login.live.com", "auth0.com", "okta.com"]) { return true }
+        return isBrowser(target.bundle) && ["oauth", "oauth2", "authorize", "oidc", "saml", "sso"].contains(target.page.split(separator: "/").dropFirst().first ?? "")
+    }
+
+    /// The switch for Wi-Fi or Bluetooth itself, which lets nobody in.
+    static func isWireless(_ target: Target) -> Bool {
+        ([target.window] + target.names).allSatisfy { ["bluetooth", "wi-fi", "wi fi", "wifi", "wlan", "system settings", "sistem ayarlari", "systemeinstellungen"].contains(Wording.fold($0)) }
     }
 
     /// A switch or a check box among the settings of the Mac, of an app or of a site.
@@ -269,6 +313,51 @@ enum Places {
     static func isText(_ role: String) -> Bool { ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(role) }
     static func isList(_ role: String) -> Bool { ["AXList", "AXTable", "AXOutline", "AXRow", "AXCell", "AXGrid", "AXBrowser", "AXColumn"].contains(role) }
     static func opensMenu(_ role: String) -> Bool { ["AXMenuBarItem", "AXMenuButton", "AXPopUpButton"].contains(role) }
+    /// Dragging these is what they are for. A page can still make one that pays at its end.
+    static func slides(_ role: String) -> Bool { ["AXSlider", "AXValueIndicator", "AXSplitter", "AXScrollBar"].contains(role) }
+    /// A click on these selects at most, whatever they are called. They are there to be moved, or their text to be marked.
+    static func isMoved(_ target: Target) -> Bool {
+        if isText(target.role) || isAppointment(target) { return true }
+        if target.unread || pressable(target.role) || slides(target.role) || target.role == "AXSwitch" { return false }
+        return target.bundle == "com.apple.finder" || isWriter(target) && ["com.apple.", "com.microsoft."].contains(where: target.bundle.hasPrefix)
+    }
+    /// By the bar at the top, or by an edge to change its size. Elsewhere, the same role means that the app says nothing about what it shows,
+    /// and there a short way could be a click.
+    static func movesWindow(_ target: Target, from start: CGPoint, to end: CGPoint) -> Bool {
+        guard !target.unread, target.names.allSatisfy({ $0 == target.window }), hypot(end.x - start.x, end.y - start.y) >= 16 else { return false }
+        // A page can have a tool bar of its own.
+        if target.role == "AXToolbar" { return !isBrowser(target.bundle) || target.page.isEmpty }
+        guard target.role == "AXWindow", let frame = target.frame, frame.insetBy(dx: -4, dy: -4).contains(start) else { return false }
+        return start.y - frame.minY < 40 || !frame.insetBy(dx: 3, dy: 3).contains(start)
+    }
+    /// In these, one yes says nothing about the next drag: another page, or the screen of another device.
+    static func changesPlace(_ bundle: String) -> Bool {
+        isBrowser(bundle) || ["com.apple.ScreenContinuity", "com.apple.ScreenSharing", "com.apple.RemoteDesktop", "com.microsoft.rdc", "com.parallels.", "com.vmware.fusion", "com.utmapp.UTM", "org.virtualbox.", "com.teamviewer.", "com.philandro.anydesk", "com.citrix."]
+            .contains(where: bundle.hasPrefix)
+    }
+    /// “Call with Bob, 3pm to 4pm” in a calendar. A page can have any title, so only its address counts.
+    static func isAppointment(_ target: Target) -> Bool {
+        guard target.bundle == "com.apple.iCal" || on(target, calendarHosts) || at(target, calendarPages) else { return false }
+        return target.names.contains { $0.contains(#/\b\d{1,2}([:.]\d\d|(:\d\d)?\s?[AaPp]\.?[Mm])|^(All day|Tüm gün|Ganztägig)\b/#) }
+    }
+
+    /// The folder with the apps, or its window.
+    static func isApplications(_ target: Target) -> Bool {
+        guard target.bundle == "com.apple.finder" else { return false }
+        if target.path != nil, isFolder(target) { return isInstalled(target) }
+        return ([target.window] + target.names).contains { ["applications", "uygulamalar", "programme"].contains(Wording.fold($0)) }
+    }
+    static func isInstalled(_ target: Target) -> Bool { target.path?.starts(with: #/(/Users/[^/]+)?/Applications/#) == true }
+    static func isApp(_ target: Target) -> Bool { target.path?.lowercased().contains(#/\.app/?$/#) == true }
+    /// A folder in which things only lie. A link has no slash, and on a disk image one can lead to Terminal or to Applications.
+    static func isFolder(_ target: Target) -> Bool {
+        guard let path = target.path else { return ["AXOutline", "AXList", "AXTable", "AXBrowser", "AXScrollArea", "AXWindow"].contains(target.role) }
+        return path.hasSuffix("/") && !path.hasPrefix("/Volumes/") && !isApp(target)
+    }
+    /// A file that runs nothing, whatever it is dropped on. An archive is only unpacked.
+    static func onlyLies(_ name: String) -> Bool {
+        Hands.isDocument(name) || ["zip", "webp", "md", "heif", "avif", "tif", "bmp", "mkv", "m4v", "webm", "flac", "aac", "aiff", "odt", "ods", "odp", "vcf", "psd", "ai", "sketch", "fig"].contains((name as NSString).pathExtension.lowercased())
+    }
     /// Roles that say nothing about what a click does.
     static let vague: Set<String> = ["AXWebArea", "AXGroup", "AXUnknown", "AXScrollArea", "AXWindow"]
 

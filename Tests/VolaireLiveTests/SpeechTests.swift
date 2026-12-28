@@ -294,7 +294,7 @@ struct SpeechTests {
 
     @Test func spokenWordsAfterAQuestionSpareNoQuestion() async {
         let world = FakeWorld(), log = Log()
-        world.set { $0.target = Target(app: "System Settings", bundle: "com.apple.systempreferences", role: "AXSwitch", names: ["Night Shift"]) }
+        world.set { $0.target = Target(app: "System Settings", bundle: "com.apple.systempreferences", window: "Displays", role: "AXSwitch", names: ["Night Shift"]) }
         let mind = FakeMind([.text("click 100,50 Night Shift\n")], [.text("click 100,50 Night Shift\n")])
         let pilot = pilot(mind, world, log)
         await pilot.request("have a look at my displays")
@@ -310,7 +310,7 @@ struct SpeechTests {
     @Test func aSpokenYesToAQuestionOfTheModelSparesNoQuestion() async {
         for answer in ["Yes, turn Night Shift off", "Turn Night Shift off, please"] {
             let world = FakeWorld(), log = Log()
-            world.set { $0.target = Target(app: "System Settings", bundle: "com.apple.systempreferences", role: "AXSwitch", names: ["Night Shift"]) }
+            world.set { $0.target = Target(app: "System Settings", bundle: "com.apple.systempreferences", window: "Displays", role: "AXSwitch", names: ["Night Shift"]) }
             let mind = FakeMind([.text("ask Should I turn Night Shift off?\n")], [.text("wait 5\n")], [.text("click 100,50 Night Shift\n")])
             let pilot = pilot(mind, world, log)
             await pilot.request("have a look at my displays")
@@ -328,13 +328,14 @@ struct SpeechTests {
         }
     }
 
+    /// Git runs what a repository tells it to, so even a look there takes the user's own word for it. Spoken words that sound like an answer are none.
     @Test func aSpokenRequestSparesTheQuestionButAYesNever() async {
-        for (words, asks) in [("Turn Night Shift off", false), ("Okay, turn Night Shift off", true), ("Go ahead and turn Night Shift off", true)] {
+        for (words, asks) in [("What has changed in the repo", false), ("Okay, look into the repo", true), ("Go ahead and look into the repo", true)] {
             let world = FakeWorld(), log = Log()
-            world.set { $0.target = Target(app: "System Settings", bundle: "com.apple.systempreferences", role: "AXSwitch", names: ["Night Shift"]) }
-            let pilot = pilot(FakeMind([.text("click 100,50 Night Shift\n")]), world, log)
+            world.set { $0.focus = Target(pid: 100, app: "Terminal", bundle: "com.apple.Terminal", window: "web", role: "AXTextArea", names: ["shell"], text: "ata@mac web % git status") }
+            let pilot = pilot(FakeMind([.text("type git status\npress return\n")]), world, log)
             await pilot.hear(Spoken(words), .ended)
-            #expect(await eventually { asks ? log.question != nil : world.state.steps.count == 1 }, "\(words)")
+            #expect(await eventually { asks ? log.question != nil : world.state.steps.count == 2 }, "\(words)")
             #expect((log.question != nil) == asks, "\(log.question ?? "")")
             await pilot.stop()
         }

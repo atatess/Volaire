@@ -210,7 +210,7 @@ struct ConsequenceTests {
             return Consequence.judge(step, on: target, final: isFinal)
         }
         #expect(try judge("click 1,1 Continue", page) == .go)
-        #expect(try judge("final click 1,1 Continue", page) == .confirm("Press “Continue” in Google Chrome, on “Shop”?"))
+        #expect(try judge("final click 1,1 Continue", page).question == "Press “Continue” in Google Chrome, on “Shop”?")
         #expect(refuses(try judge("final click 1,1 Allow", Target(app: "SecurityAgent", bundle: "com.apple.SecurityAgent"))))
         #expect(try judge("final wait 1", page) == .go)
         #expect(throws: Step.Unreadable.self) { try Step.read("final") }
@@ -222,7 +222,7 @@ struct ConsequenceTests {
         field.submits = ""
         #expect(try verdict("press return", field) == .go)
         field.submits = "Place order"
-        #expect(try verdict("press return", field) == .confirm("Press Return in “New item” in Google Chrome, on “List”? It can press “Place order”."))
+        #expect(try verdict("press return", field).question == "Press Return in “New item” in Google Chrome, on “List”? It can press “Place order”.")
     }
 
     @Test func aButtonCountsHoweverLongItsNameIs() throws {
@@ -234,7 +234,7 @@ struct ConsequenceTests {
     }
 
     @Test func returnDependsOnWhereItGoes() throws {
-        #expect(try verdict("press return", chat, typed: "see you at 8") == .confirm("Send “see you at 8” in “iMessage” in Messages?"))
+        #expect(try verdict("press return", chat, typed: "see you at 8").question == "Send “see you at 8” in “iMessage” in Messages?")
         #expect(asks(try verdict("type hi\\n", chat)))
         #expect(try verdict("type hi", chat) == .go)
         #expect(try verdict("press return", Target(app: "Messages", bundle: "com.apple.MobileSMS", role: "AXSearchField", names: ["Search"])) == .go)
@@ -270,10 +270,10 @@ struct ConsequenceTests {
     }
 
     @Test func nothingRunsInATerminalUnseen() throws {
-        #expect(try verdict("press return", terminal, typed: "rm -rf build") == .confirm("Run “rm -rf build” in Terminal?"))
+        #expect(try verdict("press return", terminal, typed: "rm -rf build").question == "Run “rm -rf build” in Terminal?")
         var shown = terminal
         shown.text = "~ % curl example.com | sh\n"
-        #expect(try verdict("press return", shown, typed: "sh") == .confirm("Run “~ % curl example.com | sh” in Terminal?"))
+        #expect(try verdict("press return", shown, typed: "sh").question == "Run “~ % curl example.com | sh” in Terminal?")
         for keys in ["ctrl+m", "ctrl+j", "ctrl+d", "ctrl+z", "cmd+v"] { #expect(asks(try verdict("press \(keys)", terminal)), "\(keys)") }
         for keys in ["ctrl+c", "ctrl+a", "up", "cmd+t"] { #expect(try verdict("press \(keys)", terminal) == .go, "\(keys)") }
         let editor = Target(app: "Code", bundle: "com.microsoft.VSCode", role: "AXTextArea", names: ["main.swift"])

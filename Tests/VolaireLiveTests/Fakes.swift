@@ -45,6 +45,7 @@ final class FakeWorld: World, @unchecked Sendable {
         /// What stands somewhere in particular, before `target` is asked.
         var places: [(area: CGRect, target: Target)] = []
         var focus = Target(app: "Fixture", bundle: "test.fixture", role: "AXTextField")
+        var selection: Target? = Target()
         var front: pid_t = 100
         var app = "Fixture"
         var title = "Window"
@@ -118,6 +119,7 @@ final class FakeWorld: World, @unchecked Sendable {
     func target(at point: CGPoint) async -> Target { state.places.first { $0.area.contains(point) }?.target ?? state.target }
     func raise(at point: CGPoint) async -> Bool { guard let raised = state.raised else { return false }; set { $0.raises += 1 }; raised(self); return true }
     func focus(submitting: Bool) async -> Target { state.whenAsked?(self); return state.focus }
+    func selection(at point: CGPoint) async -> Target? { state.selection }
     func application(_ name: String) async -> URL? { state.application }
     func release() { set { $0.releases += 1 } }
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? {
@@ -133,7 +135,8 @@ final class FakeWorld: World, @unchecked Sendable {
 /// Replies from a list and records every request.
 final class FakeMind: @unchecked Sendable {
     /// `text` is written into a call, `note` and `answer` are the model's own words.
-    enum Part { case text(String), note(String), answer(String), pause(Duration), fail(PlanError) }
+    /// `until` holds the reply back for something the test does, however slow the Mac is.
+    enum Part { case text(String), note(String), answer(String), pause(Duration), until(@Sendable () -> Bool), fail(PlanError) }
     private let lock = OSAllocatedUnfairLock(uncheckedState: (replies: [[Part]](), requests: [LiveRequest](), usage: LiveUsage()))
 
     convenience init(_ replies: [Part]..., usage: LiveUsage = LiveUsage()) { self.init(replies, usage: usage) }
@@ -173,6 +176,7 @@ final class FakeMind: @unchecked Sendable {
                         case .note(let text): sink.yield(.words(text, final: false))
                         case .answer(let text): sink.yield(.words(text, final: true))
                         case .pause(let time): try? await Task.sleep(for: time)
+                        case .until(let happened): _ = await eventually { happened() }
                         case .fail(let error): sink.finish(throwing: error); return
                         }
                         if Task.isCancelled { return }
@@ -198,7 +202,7 @@ final class Log: @unchecked Sendable {
     var finished: String? { events.compactMap { if case .finished(let text) = $0 { text } else { nil } }.last }
     var failure: String? { events.compactMap { if case .failed(let text) = $0 { text } else { nil } }.last }
     var question: String? { questions.last?.text }
-    var questions: [(text: String, id: Int)] { events.compactMap { if case .confirm(let text, let id) = $0 { (text, id) } else { nil } } }
+    var questions: [(text: String, id: Int)] { events.compactMap { if case .confirm(let text, let id, _) = $0 { (text, id) } else { nil } } }
 }
 
 func eventually(_ seconds: Double = 4, _ condition: @Sendable () async -> Bool) async -> Bool {

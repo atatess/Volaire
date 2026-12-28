@@ -274,6 +274,7 @@ final class CoveredWorld: World, @unchecked Sendable {
         return target
     }
     func focus(submitting: Bool) async -> Target { await inner.focus(submitting: submitting) }
+    func selection(at point: CGPoint) async -> Target? { await inner.selection(at: point) }
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? { try await inner.perform(step, at: points) }
     func release() { inner.release() }
 }

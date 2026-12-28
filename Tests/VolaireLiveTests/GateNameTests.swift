@@ -125,7 +125,7 @@ struct GateNameTests {
     @Test func theTrashIsNamedForWhatItDoes() throws {
         let list = target("AXOutline", ["list view"], app: "Finder", bundle: "com.apple.finder", window: "Downloads")
         func question(_ keys: String) throws -> String {
-            if case .confirm(let text) = Consequence.judge(try Step.parse("press " + keys), on: list) { return text }
+            if case .confirm(let text, _) = Consequence.judge(try Step.parse("press " + keys), on: list) { return text }
             return ""
         }
         #expect(try question("cmd+delete").contains("to the Trash"))
@@ -151,11 +151,10 @@ struct GateNameTests {
                                ("Freigaben", "Entfernte Anmeldung"), ("Teilen", "Bildschirmfreigabe"), ("Datenschutz & Sicherheit", "Zoom"), ("Kamera", "Zoom"), ("Paylaşma", "Ekran Paylaşma"), ("Mikrofon", "Zoom")] {
             #expect(try asks("click 1,1 \(name)", target("AXCheckBox", [name], app: "System Settings", bundle: "com.apple.systempreferences", window: window), said: "Turn on \(name) in the settings"), "\(window)")
         }
-        // The others are free when the user asked for them, and only then.
+        // The others are a question too, unless the user has named them. `MandateTests` has that.
         for (window, name) in [("Appearance", "Dark"), ("Displays", "Night Shift"), ("Desktop & Dock", "Automatically hide and show the Dock")] {
             let box = target("AXCheckBox", [name], app: "System Settings", bundle: "com.apple.systempreferences", window: window)
-            #expect(try !asks("click 1,1 \(name)", box, said: "Turn that on"), "\(window)")
-            #expect(try asks("click 1,1 \(name)", box, said: "Which macOS is this?"), "\(window)")
+            #expect(try asks("click 1,1 \(name)", box, said: "Turn that on"), "\(window)")
         }
     }
 
