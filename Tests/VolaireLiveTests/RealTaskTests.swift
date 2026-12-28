@@ -150,6 +150,7 @@ import Testing
         let here = Prompt.setting(now, Locale(identifier: "en_TR"), zone), there = Prompt.setting(now, Locale(identifier: "en_US"), zone)
         #expect(here.contains("2026") && here.contains("1.234,5") && here.contains(";"), "\(here)")
         #expect(there.contains("1,234.5") && !there.contains(";"), "\(there)")
+        #expect(here.contains("Türkiye, metric units, °C, TRY, Europe/Istanbul") && there.contains("miles, °F, USD"), "\(here) \(there)")
         let world = FakeWorld(), log = Log(), mind = FakeMind([.text("click 40,50 Open\n")], [.answer("ok")])
         await pilot(mind, world, log).request("open it")
         #expect(await eventually { log.ended })
@@ -233,7 +234,13 @@ import Testing
     }
 
     @Test func answersCarryNoMarkdown() {
-        #expect(Pilot.plain(" No. It is **closed**.\n\nSource: [TÜBİTAK’s page](https://tubitak.gov.tr/tr/burslar). ") == "No. It is closed.\n\nSource: TÜBİTAK’s page (tubitak.gov.tr).")
+        #expect(Pilot.plain(" No. It is **closed**.\n\nSource: [TÜBİTAK’s page](https://tubitak.gov.tr/tr/burslar). ") == "No. It is closed.\n\nSource: TÜBİTAK’s page [tubitak.gov.tr](https://tubitak.gov.tr/tr/burslar).")
+        // As the web search writes it. The name is always that of the real site.
+        #expect(Pilot.plain("In May. ([openai.com](https://www.openai.com/x?utm_source=openai))") == "In May. [openai.com](https://www.openai.com/x?utm_source=openai)")
+        #expect(Pilot.plain("[apple.com](https://evil.example/a)") == "apple.com [evil.example](https://evil.example/a)")
+        // While it is written, a link shows once it is whole.
+        #expect(Pilot.settled("In May. ([openai.com](https://www.op") == "In May.")
+        #expect(Pilot.settled("a[1] is (2)") == "a[1] is (2)")
         #expect(Pilot.plain("2 ** 3 and a[1](x)") == "2 ** 3 and a[1](x)")
     }
 

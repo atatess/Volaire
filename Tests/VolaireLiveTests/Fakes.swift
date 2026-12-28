@@ -28,6 +28,14 @@ extension World {
     func newest(in area: CGRect) -> TimeInterval { newsShown }
     func find(_ name: String, scrolling: Bool) async -> Found { .none }
     func command(_ path: [String]) async -> Command { .silent }
+    func draw(_ sketch: Sketch) async {}
+    func clear() async {}
+    func giveBack() {}
+    var drawings: Int { get async { 0 } }
+    func room(for size: CGSize, near anchor: CGPoint, in bounds: CGRect, avoiding: [CGRect]) async -> CGRect? { nil }
+    func brightness(in area: CGRect) async -> Double? { nil }
+    func application(_ name: String) async -> URL? { nil }
+    var openable: [String: String]? { nil }
 }
 
 /// A scripted Mac. Every performed step can repaint the screen.
@@ -50,17 +58,23 @@ final class FakeWorld: World, @unchecked Sendable {
         var app = "Fixture"
         var title = "Window"
         var releases = 0
+        /// How many steps had run each time the pointer went back to the user.
+        var returns: [Int] = []
         var opens = 0
         var fails: HandsIssue?
         var refusal: SightIssue?
         /// Runs after each step. By default every step visibly changes the screen.
         var after: (@Sendable (Step, FakeWorld) -> Void)? = { _, world in world.repaint() }
         var delay: Duration?
+        /// How long it takes to learn what is in front, and where an app is.
+        var lateFront: Duration?, lateApplication: Duration?, frontsAsked = 0, applicationsAsked = 0
         /// What happens when Volaire brings the window under the pointer to the front. Nil when nothing there needs it.
         var raised: (@Sendable (FakeWorld) -> Void)?
         var raises = 0
         /// Runs when Volaire asks what has the keyboard.
         var whenAsked: (@Sendable (FakeWorld) -> Void)?
+        /// The apps that open without the model.
+        var openable: [String: String]?
         /// Where the app is that an `open` step would start.
         var application: URL?
         /// The app an `open` step brings forward.
@@ -111,7 +125,11 @@ final class FakeWorld: World, @unchecked Sendable {
         let before = news, end = hostTime() + seconds
         while news == before, hostTime() < end, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(2)) }
     }
-    func front() async -> (pid: pid_t, text: String) { (state.front, state.app + " — " + (state.opensUntil > hostTime() ? "Opening" : state.title)) }
+    func front() async -> (pid: pid_t, text: String) {
+        set { $0.frontsAsked += 1 }
+        if let late = state.lateFront { try? await Task.sleep(for: late) }
+        return (state.front, state.app + " — " + (state.opensUntil > hostTime() ? "Opening" : state.title))
+    }
     var frontPID: pid_t { state.front }
     func hasWindow(_ pid: pid_t) -> Bool { state.hasWindow }
     var frontWindow: CGRect? { state.window }
@@ -120,10 +138,19 @@ final class FakeWorld: World, @unchecked Sendable {
     func raise(at point: CGPoint) async -> Bool { guard let raised = state.raised else { return false }; set { $0.raises += 1 }; raised(self); return true }
     func focus(submitting: Bool) async -> Target { state.whenAsked?(self); return state.focus }
     func selection(at point: CGPoint) async -> Target? { state.selection }
-    func application(_ name: String) async -> URL? { state.application }
+    func application(_ name: String) async -> URL? {
+        set { $0.applicationsAsked += 1 }
+        if let late = state.lateApplication { try? await Task.sleep(for: late) }
+        return state.application
+    }
+    var openable: [String: String]? { state.openable }
     func release() { set { $0.releases += 1 } }
+    func giveBack() { set { $0.returns.append($0.steps.count) } }
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? {
-        if let fails = state.fails { throw fails }
+        if let fails = state.fails {
+            if let delay = state.delay { try await Task.sleep(for: delay) }
+            throw fails
+        }
         if let delay = state.delay { try await Task.sleep(for: delay) }
         set { $0.steps.append(step); $0.points.append(points); $0.times.append(hostTime()) }
         state.after?(step, self)
@@ -136,7 +163,7 @@ final class FakeWorld: World, @unchecked Sendable {
 final class FakeMind: @unchecked Sendable {
     /// `text` is written into a call, `note` and `answer` are the model's own words.
     /// `until` holds the reply back for something the test does, however slow the Mac is.
-    enum Part { case text(String), note(String), answer(String), pause(Duration), until(@Sendable () -> Bool), fail(PlanError) }
+    enum Part { case text(String), note(String), answer(String), pause(Duration), until(@Sendable () -> Bool), search, fail(PlanError) }
     private let lock = OSAllocatedUnfairLock(uncheckedState: (replies: [[Part]](), requests: [LiveRequest](), usage: LiveUsage()))
 
     convenience init(_ replies: [Part]..., usage: LiveUsage = LiveUsage()) { self.init(replies, usage: usage) }
@@ -175,6 +202,7 @@ final class FakeMind: @unchecked Sendable {
                             sink.yield(.commands(text))
                         case .note(let text): sink.yield(.words(text, final: false))
                         case .answer(let text): sink.yield(.words(text, final: true))
+                        case .search: sink.yield(.searching)
                         case .pause(let time): try? await Task.sleep(for: time)
                         case .until(let happened): _ = await eventually { happened() }
                         case .fail(let error): sink.finish(throwing: error); return
@@ -212,4 +240,39 @@ func eventually(_ seconds: Double = 4, _ condition: @Sendable () async -> Bool) 
         try? await Task.sleep(for: .milliseconds(4))
     }
     return await condition()
+}
+
+/// Takes half a second to say what is at a point. `hangs` when it does not notice that nobody waits any more.
+final class SlowWorld: World, @unchecked Sendable {
+    var hangs = false
+    let inner = FakeWorld()
+    private(set) var isAsked = false
+    func open() async throws { try await inner.open() }
+    func close() {}
+    func scene() async throws -> Scene { try await inner.scene() }
+    var changes: Int { inner.changes }
+    var news: Int { inner.news }
+    var newsShown: TimeInterval { inner.newsShown }
+    var stirred: TimeInterval { inner.stirred }
+    func newest(in area: CGRect) -> TimeInterval { inner.newest(in: area) }
+    func find(_ name: String, scrolling: Bool) async -> Found { await inner.find(name, scrolling: scrolling) }
+    func command(_ path: [String]) async -> Command { await inner.command(path) }
+    func changed(within seconds: TimeInterval) async { await inner.changed(within: seconds) }
+    func front() async -> (pid: pid_t, text: String) { await inner.front() }
+    var frontPID: pid_t { inner.frontPID }
+    func hasWindow(_ pid: pid_t) -> Bool { inner.hasWindow(pid) }
+    var frontWindow: CGRect? { inner.frontWindow }
+    func reading() async throws -> Reading? { try await inner.reading() }
+    func target(at point: CGPoint) async -> Target {
+        isAsked = true
+        if hangs { await withCheckedContinuation { go in DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { go.resume() } } } else { try? await Task.sleep(for: .milliseconds(300)) }
+        return await inner.target(at: point)
+    }
+    func raise(at point: CGPoint) async -> Bool { await inner.raise(at: point) }
+    func focus(submitting: Bool) async -> Target { await inner.focus(submitting: submitting) }
+    func selection(at point: CGPoint) async -> Target? { await inner.selection(at: point) }
+    func application(_ name: String) async -> URL? { await inner.application(name) }
+    func release() { inner.release() }
+    func giveBack() { inner.giveBack() }
+    func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? { try await inner.perform(step, at: points) }
 }

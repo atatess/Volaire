@@ -6,6 +6,10 @@ public typealias Mind = @Sendable (LiveRequest) -> AsyncThrowingStream<LiveEvent
 public enum PilotEvent: Equatable, Sendable {
     case status(String)
     case said(String)
+    /// The end of the answer is still being written.
+    case writing(String)
+    /// The next step is for this place, in global screen points.
+    case aims(CGPoint)
     /// Work is paused until the user answers.
     case asked(String)
     /// One step waits for the user's yes. The number belongs to this question alone.
@@ -43,6 +47,8 @@ public actor Pilot {
         public var minutes = 30.0
         /// The conversation is rebuilt from a short summary past this size.
         public var contextTokens = 40_000
+        /// Seconds to wait for a user who is shown how to do something.
+        public var lesson = 240.0
         public init() {}
     }
 
@@ -87,17 +93,24 @@ public actor Pilot {
     private var touched: TimeInterval?
     /// The user is writing to Volaire, so the keyboard is theirs.
     private var held = false
-    /// Someone speaks, and it is not clear yet what they say. No further step starts.
+    /// Someone speaks during the work, and it is not clear yet what they want. The work goes on, but nothing that matters happens.
     private var sound = false
+    /// What they have said of it so far.
+    private var murmur = ""
     /// Words the user may not have finished yet.
     private var speech: Speech?
     /// The running work started on such words, so nothing has been asked for yet.
     private var guessing = false
-    /// The current reply is about words that were still being spoken.
-    private var isEarly = false
-    /// The current reply has opened something, so it ends by itself instead of being cut.
-    private var hasOpened = false
-    /// Newer words replace the ones that the current reply is about, and it has opened something for those.
+    /// How far the user was with the words that the current reply is about. Nil when they had finished.
+    private var about: SpeechStage?
+    /// The current reply has done something, so it is part of the conversation.
+    private var hasActed = false
+    /// A line of the current reply is being carried out.
+    private var isCarrying = false
+    /// What the model has written of its answer, and whether it looks something up for it. That takes long enough that other words should not end it for nothing.
+    private var answer = "", isSearching = false
+    private var isAnswering: Bool { !answer.isEmpty && (about == nil || isWhole) }
+    /// Newer words than those the current reply is about. The step under way is finished, and the next request goes on from there.
     private var overtaken = false
     /// The current reply was cut because of them, before it did anything.
     private var takesBack = false
@@ -115,6 +128,18 @@ public actor Pilot {
 
     /// Unlike that of any other pilot on the same connection.
     private var chain = Int.random(in: 0..<1 << 40)
+    /// The conversation of the last request. Another one has to be sent as a whole, with its picture.
+    private var sentChain: Int?
+    /// When the current reply was asked for, and whether everything had to be sent for it.
+    private var asking = (since: 0.0, whole: true)
+    /// Answers in a row that newer words cut off before their first step.
+    private var cuts = 0
+    /// The current reply has begun to arrive, and one of its lines was refused, so nothing after that runs.
+    private var (hasBegun, isRefused) = (false, false)
+    /// All of what was said last. The current reply may know only its beginning.
+    private var said = ""
+    /// How long the first word of an answer took lately, with everything sent and with only what was new.
+    private var pace = (whole: 2.3, rest: 1.4)
     private var history: [LiveItem] = []
     /// The model's last call, while it still waits for its result.
     private var call: String?
@@ -154,6 +179,14 @@ public actor Pilot {
     private var written = (text: "", pid: pid_t(0), names: [String]())
     /// The last step can have opened a field that is not there yet.
     private var fieldOpens = false
+    /// The user is shown how to do something, so what they do is part of the work.
+    private var guiding = false
+    /// They were just shown what to do next, and nothing goes on until they have done it.
+    private var awaitsUser = false
+    /// No step of this turn has needed the mouse, the keyboard or a place on the screen yet. The user can do what they like meanwhile.
+    private var isThinking = false
+    /// When they last did something in that time.
+    private var busied: TimeInterval?
     /// The last click, if it went into a text field. The field may not have the keyboard yet.
     private var fieldClick: (step: Step, points: [CGPoint], field: Target)?
     /// Apps that have told Volaire what is in them, so silence from one of them means that it hangs.
@@ -174,6 +207,8 @@ public actor Pilot {
     private var answers: [String] = []
     /// What the newest request showed the model.
     private var seen: Scene?
+    /// Where the last steps have put the user's pointer. Nil when they have it.
+    private var perch: Perch?
     /// What the conversation shows of the screen, as long as only words have come since.
     private var shown: Scene?
     /// The newest step that has not shown its effect yet.
@@ -225,7 +260,7 @@ public actor Pilot {
         // Typed words replace the ones that were being said.
         if speech != nil { takesBack = true }
         dropSpeech(goesOn: false)
-        (sound, guessing) = (false, false)
+        (sound, murmur, guessing) = (false, "", false)
         goOn()
         interrupt()
         if worker == nil { start() }
@@ -234,6 +269,8 @@ public actor Pilot {
     /// New words also answer "Should I keep going?", and come after whatever the user did on the Mac.
     private func goOn() {
         touched = nil
+        // Whatever they were shown, this comes first.
+        awaitsUser = false
         held = false
         requests = 0
         began = hostTime()
@@ -241,50 +278,62 @@ public actor Pilot {
 
     // MARK: Speech
 
-    /// Someone started to speak, or it was only a sound. Until that is clear, no further step starts, and nothing is lost.
-    public func listen(_ on: Bool) {
-        guard sound != on, !on || worker != nil else { return }
-        trace?("sound", on ? "on" : "off")
-        sound = on
+    /// Someone started to speak, or it was only a sound. The work goes on meanwhile. Only what matters waits until that is clear,
+    /// and everything does when the words so far sound like a stop.
+    public func listen(_ on: Bool, to words: String = "") {
+        guard !on || worker != nil else { return }
+        if sound != on { trace?("sound", on ? "on" : "off") }
+        if on, Speech.halts(words), !Speech.halts(murmur) { trace?("holds", "for “\(words)”") }
+        (sound, murmur) = (on, on ? words : "")
     }
 
-    /// What the user has said so far. Until it is certain that they have finished, the model may only open apps and sites.
+    /// What the user has said so far. Until it is certain that they have finished, the model may only do what is harmless.
     public func hear(_ words: Spoken, _ stage: SpeechStage, first: (@Sendable () -> Void)? = nil) {
         first?()
         guard !words.text.isEmpty else { return listen(false) }
-        // In the middle of a task, half a sentence is no reason to stop.
-        guard stage != .speaking || speech != nil || worker == nil else { return }
-        if speech?.words.text != words.text || speech?.stage != stage { trace?("heard", "\(stage): \(words.text)") }
-        let isNew = speech == nil, wasAsked = speech?.sent != nil, wasSent = speech?.sent.map { $0.words.text == words.text && $0.stage != .speaking } == true
+        // In the middle of a task, half a sentence is no reason to stop, unless it says so.
+        guard stage != .speaking || speech != nil || worker == nil else { return listen(true, to: words.text) }
+        // The same words again only say that somebody can tell now whom they are for.
+        if worker != nil, let now = speech, now.words.text == words.text, now.stage == stage, words.other == nil || words.other == now.words.other {
+            speech?.words.isMeant = words.isMeant || now.words.isMeant
+            if speech?.opening != nil, isIdle { cutBack() }
+            return
+        }
+        trace?("heard", "\(stage): \(words.text)")
+        let isNew = speech == nil, told = speech?.sent?.words.text, wasSent = speech?.sent.map { $0.words.text == words.text && $0.stage != .speaking } == true
         if worker == nil { guessing = true }
         if stage == .ended {
             let other = speech?.sent?.words.other
             speech = nil
-            (sound, guessing) = (false, false)
+            (sound, murmur, guessing) = (false, "", false)
             journal.append((.user, words.message()))
             if isWish(words.text) { wishes.append(words.text) }
             if openQuestion != nil || answering != nil { answersAloud = true }
             wants(words)
             goOn()
+            said = words.text
             // The model knows these words already, so its reply may go on.
             if wasSent {
                 isWhole = true
                 if let new = words.other, new != other { inbox.append(.fact("The user's last words were also heard as: “\(new)”")) }
                 return
             }
-            inbox.append(.user(words.message()))
+            inbox.append(.user(words.message(again: told != nil)))
         } else {
             speech = speech ?? Speech(words: words, stage: stage)
             speech?.words = words
             speech?.stage = stage
-            // From here on, the words themselves hold everything back.
-            sound = false
+            speech?.isAlone = guessing
+            speech?.look(among: world.openable)
+            if stage == .paused { speech?.rested = words }
+            // From here on, the words themselves hold back what has to wait.
+            (sound, murmur) = (false, "")
         }
         if stage != .speaking {
             if isNew || !wasSent { asked = hostTime() }
-            // A reply to what was asked before these words has been cut already, and keeps its own.
-            if isNew { goOn(); interrupt() } else if !wasSent, wasAsked, reply != nil { overtake() }
-        }
+            if isNew { goOn() }
+            if !wasSent { steer(with: words.text, after: told) }
+        } else if speech?.opening != nil, isIdle { cutBack() }
         if worker == nil { start() }
     }
 
@@ -314,15 +363,56 @@ public actor Pilot {
         }
     }
 
-    /// Newer words have come than those the current reply is about.
-    private func overtake() {
-        if !isEarly { if hasOpened { overtaken = true } else { cutBack() }; return }
-        // It can only open something, which is most likely still right and would take longer to ask for again. So it gets a moment.
+    /// The model still thinks about fewer words, and has done nothing yet. What opens without it comes sooner.
+    private var isIdle: Bool { reply != nil && !hasActed && !isCarrying }
+
+    /// Newer words have come than those the current reply is about. The work does not stop for them. It takes another direction:
+    /// what is done stays, the step under way is finished, and the next request brings the words.
+    private func steer(with all: String, after told: String?) {
+        let added = told.map { Speech.tail(of: all, after: $0) } ?? all, words = added ?? all
+        // A question is answered by them, one way or the other.
+        guard decision == nil, !Speech.halts(words) else { return cutBack() }
+        // Between two requests, the next one brings them. Whatever is waited for there ends by itself.
+        guard reply != nil else { return }
+        if speech?.opening != nil, isIdle { return cutBack() }
+        // It can only do something harmless, which is most likely still right.
+        if about == .speaking, !isWhole, hasActed { return isRefused ? turnAway(after: 0.3) : () }
+        // “And who presented it?” is no reason to lose the answer to “when did it come out?”.
+        if isAnswering || isSearching && (about == nil || isWhole), !Speech.changes(words) { return turnAway(after: 5, isLast: isAnswering) }
+        // Asking again sends the whole picture again. An answer that is nearly there is quicker, and the next request can go on from it.
+        let age = hostTime() - asking.since, left = (asking.whole ? pace.whole : pace.rest) - age
+        // “And then …” leaves what was asked before as it is, so what the model is about to do for that is still right.
+        if added != nil, Speech.goesOn(words, after: told ?? "") { return turnAway(after: min(4, max(1.5, left + 1.5))) }
+        // Until they have finished, only what changes nothing runs on the first part of a sentence.
+        let mayWait = about != nil && !isWhole && (about == .speaking || !Speech.changes(words))
+        // One that has just been asked for and knows little of the sentence is not worth the wait.
+        let isYoung = asking.whole && age < 0.9 && words.split(whereSeparator: \.isWhitespace).count > 1
+        // Whoever pauses after every few words would otherwise never see anything happen. A correction cannot wait.
+        guard !mayWait || isYoung, cuts < 2 || Speech.changes(words) else { return turnAway(after: max(0.3, left + 0.6)) }
+        turnAway()
+    }
+
+    private func turnAway(after seconds: Double, isLast: Bool = false) {
         let mine = turns
         Task {
-            try? await Task.sleep(for: .milliseconds(700))
-            if mine == turns, reply != nil, !hasOpened { cutBack() }
+            try? await Task.sleep(for: .seconds(seconds))
+            guard mine == turns, reply != nil, hasRequest, !overtaken else { return }
+            // By now they may be reading it.
+            if isAnswering, !isLast { return turnAway(after: 5, isLast: true) }
+            // It is a long one, and the next words have waited long enough. What they have read so far stays.
+            if isAnswering { keep(Self.plain(Self.settled(answer)) + " …") }
+            turnAway()
         }
+    }
+
+    private func turnAway() {
+        cuts += 1
+        if !hasBegun {
+            // The model takes longer than it did lately. Without this, one that has become slow would be cut off every time.
+            let age = min(6, (hostTime() - asking.since) * 1.4)
+            if asking.whole { pace.whole = max(pace.whole, age) } else { pace.rest = max(pace.rest, age) }
+        }
+        if isCarrying { overtaken = true } else { cutBack() }
     }
 
     private func cutBack() {
@@ -335,8 +425,10 @@ public actor Pilot {
         listen(false)
         guard speech != nil else { return }
         trace?("unheard", "")
+        // The model has not been told, so the work has gone on without them, and still does.
+        let isTold = speech?.sent != nil
         dropSpeech(goesOn: !guessing)
-        cutBack()
+        if guessing || isTold { cutBack() } else { overtaken = false }
         guard guessing, let worker else { return }
         guessing = false
         stopping = true
@@ -361,6 +453,7 @@ public actor Pilot {
         last = nil
         unsettled = nil
         stopping = false
+        (isThinking, busied, guiding, awaitsUser) = (true, nil, false, false)
         hasAsked = hasOpenQuestion
         hurried = false
         patient = false
@@ -372,7 +465,11 @@ public actor Pilot {
 
     public func stop() {
         trace?("stop", "")
-        (speech, sound, guessing) = (nil, false, false)
+        halt()
+    }
+
+    private func halt() {
+        (speech, sound, murmur, guessing) = (nil, false, "", false)
         dropWords()
         held = false
         interrupt()
@@ -400,10 +497,13 @@ public actor Pilot {
     /// What ran is still worth telling the model after a stop or a failure. Words it has not seen are no longer a request,
     /// but the next ones can refer to them.
     private func dropWords() {
-        let unseen = inbox.compactMap { if case .user(let text) = $0 { text } else { nil } }
-        inbox.removeAll { if case .user = $0 { true } else { false } }
         // Without a conversation, the next one starts with everything that was said. A first reply that is still running becomes one.
-        if !unseen.isEmpty, !history.isEmpty || reply != nil { inbox.append(.fact("Before that, the user wrote “\(unseen.joined(separator: " "))”, which ended before you saw it.")) }
+        inbox = Self.dropped(from: inbox, tells: !history.isEmpty || reply != nil)
+    }
+
+    private static func dropped(from inbox: [Line], tells: Bool = true) -> [Line] {
+        let unseen = inbox.compactMap { if case .user(let text) = $0 { text } else { nil } }, rest = inbox.filter { if case .user = $0 { false } else { true } }
+        return unseen.isEmpty || !tells ? rest : rest + [.fact("Before that, the user wrote “\(unseen.joined(separator: " "))”, which ended before you saw it.")]
     }
 
     private var hasRequest: Bool { inbox.contains { if case .user = $0 { true } else { false } } || speech?.isNews == true }
@@ -412,12 +512,29 @@ public actor Pilot {
     public func took(_ act: UserWatch.Act) {
         guard worker != nil else { return }
         guard decision == nil else { meddled = true; return }
+        // They may only want an answer, and that comes while they go on with their own work.
+        if isThinking { return busied = hostTime() }
+        takeOver(at: hostTime(), act.rawValue)
+    }
+
+    private func takeOver(at time: TimeInterval, _ act: String) {
         if touched == nil {
-            trace?("takeover", act.rawValue)
-            report(.status("You have the controls"))
+            trace?("takeover", act)
+            report(.status(guiding ? "Watching what you do" : "You have the controls"))
         }
-        touched = hostTime()
+        touched = time
         interrupt()
+    }
+
+    /// The first step that needs the Mac. If the user has used it since the picture was taken, it is still theirs.
+    private func claim(for step: Step) {
+        switch step {
+        case .note, .say, .ask, .done, .clear, .wait, .look, .gather: return
+        case .draw, .click, .hover, .drag, .scroll, .type, .press, .open, .menu: isThinking = false
+        }
+        guard let busied else { return }
+        self.busied = nil
+        takeOver(at: busied, "earlier")
     }
 
     /// Answers the step that is waiting for the user. An answer to an older question is ignored.
@@ -430,7 +547,7 @@ public actor Pilot {
 
     /// Forgets the conversation. A later request starts fresh.
     public func forget() {
-        stop()
+        halt()
         startOver()
         journal = []
         wishes = []
@@ -477,7 +594,7 @@ public actor Pilot {
         } catch {
             if stopping || Task.isCancelled { report(.stopped) } else {
                 trace?("failed", "\(error)")
-                (speech, sound, guessing) = (nil, false, false)
+                (speech, sound, murmur, guessing) = (nil, false, "", false)
                 (openQuestion, hasOpenQuestion) = (nil, false)
                 dropWords()
                 let reason = error is CancellationError ? "The connection to ChatGPT was closed. Try again." : error.localizedDescription
@@ -488,6 +605,9 @@ public actor Pilot {
             }
         }
         world.release()
+        // Nobody can tell from a picture alone whether something is still open there. It must not keep the pointer for good.
+        world.giveBack()
+        perch = nil
         worker = nil
         (seen, shown) = (nil, nil)
         // A question of Volaire's own, such as whether to go on, does not end what was asked for.
@@ -496,7 +616,10 @@ public actor Pilot {
         // Words that arrived during the last lines, or right after a stop, still deserve an answer.
         guard hasRequest else { return }
         // They can still turn out to be nothing, and then there is no other work.
-        if speech != nil, !inbox.contains(where: { if case .user = $0 { true } else { false } }) { guessing = true }
+        if speech != nil, !inbox.contains(where: { if case .user = $0 { true } else { false } }) {
+            guessing = true
+            speech?.isAlone = true
+        }
         start()
     }
 
@@ -505,9 +628,9 @@ public actor Pilot {
         while true {
             try Task.checkCancellation()
             try await letUserFinish()
-            // Half a sentence has been dealt with. The rest of it comes first.
+            // Half a sentence has been dealt with. The rest of it comes first, unless there is other work to go on with.
             var since: TimeInterval?
-            while let speech, speech.stage == .speaking {
+            while guessing, let speech, speech.stage == .speaking, speech.opening == nil {
                 if speech.isNews {
                     // The recogniser is a little behind, so they may have finished by now. Then the whole request is worth more.
                     if speech.sent == nil || hostTime() - (since ?? hostTime()) > 0.3 { break }
@@ -525,8 +648,22 @@ public actor Pilot {
             if case .nothing = outcome {} else { empty = 0 }
             if case .wait = outcome {} else { waits = 0; hurried = false }
             if case .refused = outcome {} else { refused = 0 }
-            // Words that arrived just now are not answered yet, so the work goes on.
-            switch outcome { case .ask, .done: if hasRequest { continue }; default: break }
+            // Words that arrived just now are not answered yet, so the work goes on. They come before whatever this reply wanted to wait for.
+            if hasRequest {
+                switch outcome {
+                case .done(let text, true): keep(text)
+                case .ask(let text) where about == nil || isWhole: keep(text)
+                default: break
+                }
+            }
+            switch outcome {
+            case .ask, .done, .wait, .look, .nothing, .refused:
+                if hasRequest {
+                    if let before = unsettled { try await settle(after: before) }
+                    continue
+                }
+            case .acted, .cut, .guessed: break
+            }
             switch outcome {
             case .cut: continue
             // The rest of the words comes with a picture of what was opened for the first ones.
@@ -539,6 +676,14 @@ public actor Pilot {
                     // The next picture must already show what the last step did, and often a second change follows it.
                     waits = 0
                     hurried = try await linger(seconds)
+                } else if awaitsUser, seconds >= 20 {
+                    // Some people need longer, and asking the model every minute whether they are done would only cost something.
+                    let mine = epoch, start = hostTime()
+                    try await rest(limits.lesson, atLeast: 0, since: looked, quietly: true)
+                    if mine == epoch, hostTime() - start >= limits.lesson {
+                        ask("Say or write “go on” when you want to continue.", isOwn: true)
+                        return
+                    }
                 } else {
                     if hurried { patient = true }
                     hurried = false
@@ -585,7 +730,7 @@ public actor Pilot {
 
     /// What was said on the way would otherwise vanish behind the end of the work.
     private func withAnswers(_ text: String) -> String {
-        let text = (answers.filter { !text.contains($0) } + [text]).joined(separator: "\n\n")
+        let text = withRemarks(text)
         journal.append((.answer, text))
         return text
     }
@@ -623,7 +768,9 @@ public actor Pilot {
             touched = nil
             // What changed since the last picture can be the user's doing.
             lone = nil
-            inbox.append(.fact("The user stepped in, so unfinished commands were dropped. Look again before acting."))
+            inbox.append(.fact(guiding ? "The user did something themselves just now. The picture shows what came of it. Go on from there."
+                                       : "The user stepped in, so unfinished commands were dropped. Look again before acting."))
+            awaitsUser = false
         }
     }
 
@@ -700,18 +847,26 @@ public actor Pilot {
     private func rest(_ seconds: Double, atLeast minimum: Double, since before: Deed? = nil, quietly: Bool = false) async throws {
         let mine = epoch, before = before ?? deed(.wait(seconds)), start = hostTime()
         // What is waited for can also show somewhere else. That counts a second later, because something moves on a Mac nearly all the time.
-        func ends() -> Bool { shows(before) || world.news != before.news && hostTime() - start > 1 }
-        while mine == epoch, hostTime() - start < seconds, !ends() {
+        func ends() -> Bool {
+            // The next step is the user's, and their click or key ends this at once. Whatever else moves is no reason to look.
+            // They may have acted while the model was still writing.
+            if awaitsUser { return touched != nil || world.frontPID != before.front || world.frontWindow != before.window }
+            return shows(before) || world.news != before.news && hostTime() - start > 1
+        }
+        while mine == epoch, !isUrgent, hostTime() - start < seconds, !ends() {
             await world.changed(within: min(seconds, 0.1))
             try Task.checkCancellation()
         }
         // A picture that never holds still must not turn waiting into constant requests.
-        while mine == epoch, hostTime() - start < min(seconds, minimum)
+        while mine == epoch, !isUrgent, hostTime() - start < min(seconds, minimum)
                 || (hostTime() - start < min(seconds, 1.5) && hostTime() - world.newsShown < 0.15) {
             try await Task.sleep(for: .milliseconds(20))
         }
-        if mine == epoch, !quietly, world.news == before.news, seconds > 0.5 { inbox.append(.fact("Waited \(Int(seconds.rounded(.up))) s, nothing changed.")) }
+        if mine == epoch, !isUrgent, !quietly, world.news == before.news, seconds > 0.5 { inbox.append(.fact("Waited \(Int(seconds.rounded(.up))) s, nothing changed.")) }
     }
+
+    /// The user has said something new, so nothing is worth waiting for any longer.
+    private var isUrgent: Bool { reply == nil ? hasRequest : overtaken }
 
     // MARK: One turn
 
@@ -721,20 +876,37 @@ public actor Pilot {
         let changes = world.changes
         looked = deed(.wait(0))
         turns += 1
+        isThinking = true
+        var answered = false
+        defer {
+            isThinking = false
+            // An answer is not held up by it. Everything else is, until they have finished.
+            if let busied, !answered { touched = busied }
+            busied = nil
+        }
+        // “Pull up Gemini” needs no picture and no model.
+        let opening = await openAtOnce()
+        guard mine == epoch else { return .cut }
+        // It is in front already, and what they want there is still to come.
+        if opening == nil, guessing, let speech, speech.stage == .speaking, !speech.isNews { return .cut }
         // The picture shows whatever the last step opened.
         fieldOpens = false
         fieldClick = nil
         let scene = try await world.scene()
-        let showsPicture = sentChanges != changes || history.isEmpty || extras.parts.contains { if case .jpeg = $0 { true } else { false } }
+        let showsPicture = opening == nil && (sentChanges != changes || history.isEmpty || extras.parts.contains { if case .jpeg = $0 { true } else { false } })
         async let front = world.front()
+        async let drawn = world.drawings
         // Sending the whole picture again for the rest of a sentence can take longer than the model's reply.
         let base = history.isEmpty ? nil : shown
         async let pictures = showsPicture ? Self.encode(scene, since: base) : []
-        let (app, images) = await (front, pictures)
+        let (app, images, drawings) = await (front, pictures, drawn)
         try Task.checkCancellation()
         // Words or a takeover during the encoding change what should be sent.
         guard mine == epoch else { return .cut }
+        // Only the name of the app. The rest is a window's title.
+        trace?("app", String(app.text.prefix(upTo: [" — ", ", file ", ", folder "].compactMap { app.text.range(of: $0)?.lowerBound }.min() ?? app.text.endIndex)))
         let missed = missed(in: scene)
+        returnPointer(seeing: scene)
         seen = scene
 
         let before = Before(inbox: inbox, extras: extras, sentChanges: sentChanges, shown: shown, tipped: tipped, sent: speech?.sent)
@@ -762,38 +934,79 @@ public actor Pilot {
             if !earlier.isEmpty { facts.insert("Now:", at: 0) }
             facts.append(Prompt.setting())
         }
-        let stage = speech?.stage
         if var speech, speech.isNews || history.isEmpty {
-            said.append(.user([.text(stage == .speaking ? Prompt.unfinished(speech.words.text) : speech.words.message(again: speech.sent != nil))]))
-            if stage == .speaking { speech.guesses += 1 }
-            speech.sent = .init(words: speech.words, stage: speech.stage)
-            self.speech = speech
+            if speech.stage == .speaking, !speech.isAlone {
+                // They have more to say, and until the next pause the work goes on with what is known.
+                if let rested = speech.rested, speech.hasRested {
+                    said.append(.user([.text(rested.message(again: speech.sent != nil))]))
+                    speech.sent = .init(words: rested, stage: .paused)
+                    self.speech = speech
+                } else if let sent = speech.sent { said.append(.user([.text(sent.words.message())])) }
+            } else {
+                said.append(.user([.text(speech.stage == .speaking ? Prompt.unfinished(speech.words.text) : speech.words.message(again: speech.sent != nil))]))
+                if speech.stage == .speaking { speech.guesses += 1 }
+                speech.sent = .init(words: speech.words, stage: speech.stage)
+                self.speech = speech
+            }
         }
+        // What this reply can know of the words that are being said.
+        let known = speech?.sent, stage = known?.stage
         journal += extra.texts.map { (.text, $0) }
         if !app.text.isEmpty { facts.append("Front: " + app.text) }
         for (name, tip) in Prompt.tips where app.text.hasPrefix(name) && tipped.insert(name).inserted { facts.append(tip) }
-        if images.isEmpty { facts.append("The screen looks the same as before.") } else if let missed { facts.append(missed) }
+        if opening != nil { facts.append("No picture yet.") } else if images.isEmpty { facts.append("The screen looks the same as before.") } else if let missed { facts.append(missed) }
+        if drawings > 0 { facts.append("What you have drawn is still there (\(drawings) in all). Pictures leave it out.") }
         // What the Mac shows answers the model's call. The user's words are a message of their own.
         let look = earlier + [.text(facts.joined(separator: "\n"))] + images + extra.parts
         let fresh = call.map { [.result(id: $0, look)] + said } ?? said + [.user([.text("The Mac now, not written by the user:")] + look)]
-        sentChanges = changes
-        requests += 1
-        meter.requests += 1
-        let request = LiveRequest(model: model, instructions: Prompt.instructions, tool: Prompt.tool, effort: effort, fast: fast,
-                                  history: Self.light(history), fresh: fresh, chain: chain)
-        trace?("send", (words + (stage != nil ? [speech?.words.text ?? ""] : []) + facts).joined(separator: "\n"))
-        (isEarly, hasOpened, overtaken, takesBack, isWhole) = (stage == .speaking, false, false, false, false)
-        (isOpen, takenBack) = (true, nil)
-        let task = Task { try await listen(to: request, seeing: scene, front: app.pid, stage, before, epoch: mine) }
+        sentChanges = opening == nil ? changes : nil
+        let request = LiveRequest(model: model, instructions: Prompt.instructions, tool: Prompt.tool, searches: true, effort: effort, fast: fast,
+                                  history: Self.light(history, besides: images), fresh: fresh, chain: chain)
+        asking = (hostTime(), history.isEmpty || sentChain != chain)
+        if opening == nil {
+            requests += 1
+            meter.requests += 1
+            sentChain = chain
+        }
+        trace?(opening == nil ? "send" : "at once", opening ?? (words + (stage != nil ? [speech?.words.text ?? ""] : []) + facts).joined(separator: "\n"))
+        (about, hasActed, isCarrying, overtaken, takesBack, isWhole) = (stage, false, false, false, false, false)
+        (isOpen, takenBack, answer, isSearching) = (true, nil, "", false)
+        let task = Task { try await listen(to: request, at: opening, seeing: scene, front: app.pid, known, before, epoch: mine) }
         reply = task
         defer { reply = nil }
         do {
-            return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            let outcome = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            switch outcome { case .done, .ask: answered = true; default: break }
+            return outcome
         } catch {
             try Task.checkCancellation()
             if mine != epoch { return .cut }
             throw error
         }
+    }
+
+    /// The command for what the user has just named, if it is not in front of them already. Then the model sees what else they want there.
+    private func openAtOnce() async -> String? {
+        guard guessing, decision == nil, let opening = speech?.opening else { return nil }
+        speech?.opened += 1
+        let front = (await world.front()).text
+        return opening.isShown(front: front) ? nil : opening.line(front: front)
+    }
+
+    /// What the model would have written. In the conversation it stands as its own.
+    private static func written(_ line: String) -> AsyncThrowingStream<LiveEvent, any Error> {
+        AsyncThrowingStream { stream in
+            stream.yield(.call(id: "call_" + UUID().uuidString.replacing("-", with: "").lowercased()))
+            stream.yield(.commands(line + "\n"))
+            stream.finish()
+        }
+    }
+
+    /// The picture is taken, so the user can have their pointer back, unless something would close without it.
+    private func returnPointer(seeing scene: Scene) {
+        guard let now = perch else { return }
+        perch = now.kept(since: seen, now: scene, window: world.frontWindow)
+        if let area = perch?.opening?.area { trace?("holds", "\(Int(area.width)) × \(Int(area.height))") } else { world.giveBack() }
     }
 
     /// Says so when a click left the window as it was. A model tends to try the same place again.
@@ -897,11 +1110,11 @@ public actor Pilot {
         extras.parts += [.text("Close-up \(extras.count) of \(display)\(Int(spot.x)),\(Int(spot.y)) \(Int(width)),\(Int(height))\(after). Coordinates stay those of the full picture:"), .jpeg(data)]
     }
 
-    /// Resent history keeps every word but only its newest picture, with what changed in it since.
-    private static func light(_ history: [LiveItem]) -> [LiveItem] {
+    /// Resent history keeps every word but only its newest picture, with what changed in it since. Beside a new one it needs none.
+    private static func light(_ history: [LiveItem], besides new: [LivePart]) -> [LiveItem] {
         func isPicture(_ part: LivePart) -> Bool { if case .jpeg = part { true } else { false } }
         func isWhole(_ part: LivePart) -> Bool { if case .text(let text) = part { text.hasPrefix("Picture ") || text.hasPrefix("Screen ") } else { false } }
-        let newest = history.lastIndex { $0.parts.contains(where: isPicture) && $0.parts.contains(where: isWhole) } ?? history.endIndex
+        let newest = new.contains(where: isWhole) ? history.endIndex : history.lastIndex { $0.parts.contains(where: isPicture) && $0.parts.contains(where: isWhole) } ?? history.endIndex
         return history.enumerated().map { index, item in
             guard index < newest, item.parts.contains(where: isPicture) else { return item }
             var item = item
@@ -973,14 +1186,19 @@ public actor Pilot {
         var area: CGRect?
         /// What it acted on.
         var target: Target?
+        /// When the user was last shown some of its words.
+        var shown: TimeInterval = 0
         /// Every line of the reply has been dealt with.
         var complete = false
         /// The user used the Mac while asked about a step, so the picture no longer holds.
         var over = false
+        /// Nobody was asked. It is what the user has named themselves.
+        var isOwn = false
         let epoch: Int
         let sent: TimeInterval
-        /// How far the user was with their words when this was asked. Nil when they had finished.
+        /// How far the user was with their words when this was asked, and the words. Nil when they had finished.
         let stage: SpeechStage?
+        let known: String?
         let before: Before
         var call: String?
         var commands = ""
@@ -994,22 +1212,41 @@ public actor Pilot {
         var problem: String?
         var outcome = Outcome.nothing
         var usage: LiveUsage?
+
+        /// What this reply cannot know of the words that are being said.
+        func news(in speech: Speech) -> String { known.map { Speech.rest(of: speech.words.text, after: $0) } ?? speech.words.text }
+        /// What they have added to those it knows. Nil when these are heard differently by now, because then it may be wrong altogether.
+        func added(in words: String) -> String? { known.flatMap { Speech.tail(of: words, after: $0) } }
     }
 
-    private func listen(to request: LiveRequest, seeing scene: Scene, front: pid_t, _ stage: SpeechStage?, _ before: Before, epoch mine: Int) async throws -> Outcome {
+    private func listen(to request: LiveRequest, at once: String?, seeing scene: Scene, front: pid_t, _ known: Speech.Sent?, _ before: Before, epoch mine: Int) async throws -> Outcome {
         var splitter = LineSplitter()
         lone = nil
-        var reply = Reply(scene: scene, front: front, epoch: mine, sent: hostTime(), stage: stage, before: before)
+        let stage = known?.stage
+        var reply = Reply(scene: scene, front: front, epoch: mine, sent: hostTime(), stage: stage, known: known?.words.text, before: before)
+        reply.isOwn = once != nil
         // Always remember what was sent, so a resent conversation matches what happened.
-        defer { remember(request, reply) }
+        defer {
+            // The user cut in between two drawings, and the answer before them was complete.
+            if mine != epoch, !reply.ran.isEmpty, !hasRequest { keepAnswer(of: reply) }
+            remember(request, reply)
+        }
 
         do {
-            for try await event in mind(request) {
+            (hasBegun, isRefused) = (false, false)
+            for try await event in once.map(Self.written) ?? mind(request) {
                 guard mine == epoch else { return .cut }
+                if !hasBegun {
+                    hasBegun = true
+                    let took = min(4, max(0.5, hostTime() - reply.sent))
+                    if reply.isOwn {} else if asking.whole { pace.whole += (took - pace.whole) * 0.4 } else { pace.rest += (took - pace.rest) * 0.4 }
+                }
                 switch event {
                 case .call(let id):
                     if !reply.words.isEmpty { try await tell(reply.words, reply) }
                     reply.call = id
+                    // From here on it is work, and that takes another direction.
+                    (answer, isSearching) = ("", false)
                 case .commands(let piece):
                     reply.commands += piece
                     for line in splitter.push(piece) { try await handle(line, in: &reply) }
@@ -1017,17 +1254,41 @@ public actor Pilot {
                     if isFinal, !reply.isFinal, !reply.words.isEmpty { try await tell(reply.words, reply); reply.words = "" }
                     reply.words += piece
                     reply.isFinal = isFinal
+                    answer = isFinal && reply.call == nil ? reply.words : ""
+                    show(&reply)
+                case .searching:
+                    isSearching = true
+                    // What was written before it and what follows are two parts.
+                    if reply.words.last?.isWhitespace == false { reply.words += "\n\n" }
+                    report(.status("Searching the web…"))
+                case .searched(let words):
+                    trace?("search", words)
+                    report(.status("Searching for “\(words)”"))
                 case .finished(let usage): reply.usage = usage
                 }
             }
             guard mine == epoch, !Task.isCancelled else { return .cut }
             if let line = splitter.finish() { try await handle(line, in: &reply) }
-            // What the model says or asks about half a sentence is no answer.
-            if stage == .paused { try await hearOut(nil, reply) }
-        } catch is Overtaken { return .guessed }
+            // What the model says or asks about half a sentence is no answer, and in the middle of one nothing is over.
+            if stage != .speaking, reply.call == nil {
+                while sound || speech != nil {
+                    if overtaken || hasRequest {
+                        let words = Self.plain(reply.words)
+                        if stage == nil || isWhole, reply.isFinal { keep(words) }
+                        throw Overtaken()
+                    }
+                    try await Task.sleep(for: .milliseconds(15))
+                    try proceed(reply)
+                }
+            }
+        } catch is Overtaken {
+            trace?("turned", "after \(reply.ran.count) of \(reply.lines) lines")
+            return .guessed
+        }
         guard mine == epoch else { return .cut }
         reply.complete = true
         let acts = reply.ran.filter(\.acts)
+        keepAnswer(of: reply)
         if acts.count == 1, fieldClick == nil { switch acts[0] { case .click, .drag: lone = acts[0]; default: break } }
 
         if let usage = reply.usage {
@@ -1055,25 +1316,103 @@ public actor Pilot {
         }
     }
 
-    private func tell(_ words: String, _ reply: Reply) async throws {
-        guard reply.stage != .speaking else { return }
-        try await hearOut(nil, reply)
-        report(.said(words))
+    /// Lets the user read along while the answer is written. Not while they may still have more to say.
+    private func show(_ reply: inout Reply) {
+        guard reply.isFinal, reply.call == nil, reply.stage == nil || isWhole, !sound, speech == nil, hostTime() - reply.shown > 0.05 else { return }
+        reply.shown = hostTime()
+        let words = Self.plain(Self.settled(reply.words))
+        if !words.isEmpty { report(.writing(withRemarks(words))) }
     }
 
-    /// Nothing that matters happens on half a sentence, whatever the model makes of it.
-    private func hearOut(_ step: Step?, _ reply: Reply) async throws {
-        let early = if let stage = reply.stage, let step, Speech.mayRun(step, stage) { await isPlain(step) } else { false }
+    /// An answer they have not seen the end of yet stands above the next one. A question at its end does not, because they have gone on without it.
+    private func keep(_ words: String) {
+        var words = words
+        while words.hasSuffix("?") {
+            guard let end = words.dropLast().lastIndex(where: { ".!?…\n".contains($0) }) else { return }
+            words = words[...end].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if !words.isEmpty, !answers.contains(words) { answers.append(words) }
+    }
+
+    /// An answer that came with a drawing is one all the same.
+    private func keepAnswer(of reply: Reply) {
+        let words = Self.plain(reply.words)
+        if reply.call != nil, reply.isFinal, !words.isEmpty, !reply.ran.contains(where: \.acts), reply.stage != .speaking, !answers.contains(words) { answers.append(words) }
+    }
+
+    private func withRemarks(_ text: String) -> String { (answers.filter { !text.contains($0) } + [text]).joined(separator: "\n\n") }
+
+    /// Without a link whose end has not arrived.
+    static func settled(_ words: String) -> String {
+        guard let open = words.lastIndex(of: "["), !words[open...].contains(")") else { return words }
+        return String(words[..<open].reversed().drop { $0 == "(" || $0 == " " }.reversed())
+    }
+
+    private func tell(_ words: String, _ reply: Reply) async throws {
+        // It is about half a sentence, and the work need not wait until it can be shown.
+        guard reply.stage == nil || reply.stage != .speaking && !sound && speech == nil else { return }
+        report(.said(Self.plain(words)))
+    }
+
+    /// Waits as long as the user may still be saying something that this depends on. Nothing that matters happens on half a sentence,
+    /// whatever the model makes of it. `step` is nil for a question to the user, for what goes without one only because of their words,
+    /// and for what the model says about them. `target` is what a click would reach, once that is known.
+    private func hearOut(_ step: Step?, on target: Target? = nil, _ reply: Reply) async throws {
+        let isHarmless = await isHarmless(step, on: target, reply)
         try proceed(reply)
-        if reply.stage == .speaking, step != nil, !early { throw Refusal(reason: "the user was still speaking, so nothing but open could run") }
         while true {
-            if overtaken { throw Overtaken() }
-            guard sound || speech != nil else { return }
-            // They may have gone on speaking since this was asked.
-            if early, let step, let speech, Speech.mayRun(step, speech.stage) { return }
+            // What has begun is finished first.
+            if overtaken, reply.reach != .begun { throw Overtaken() }
+            if let step, ends(step), hasRequest { throw Overtaken() }
+            // “Open Spotify, I mean Figma.”
+            if reply.isOwn, Self.takesBack(speech?.words.text ?? said) { throw Overtaken() }
+            if reply.stage == .speaking, !isHarmless { throw Refusal(reason: "the user was still speaking, so only what changes nothing could run") }
+            if mayGo(step, isHarmless, reply) { return }
             try await Task.sleep(for: .milliseconds(15))
             try proceed(reply)
         }
+    }
+
+    private static func takesBack(_ words: String) -> Bool { Speech.halts(words) || Speech.corrects(words) }
+
+    private func mayGo(_ step: Step?, _ isHarmless: Bool, _ reply: Reply) -> Bool {
+        guard sound || speech != nil else {
+            if reply.stage == nil || isWhole || isHarmless { return true }
+            // They have finished, and said more than this reply knows. “Delete the last line” may have gone on with “on page two”.
+            guard reply.stage != .speaking, let step, !ends(step), let known = reply.known, let added = reply.added(in: said) else { return false }
+            return Self.goesAhead(step, added, after: known)
+        }
+        // The end of the work would come too early as well.
+        guard let step, !ends(step) else { return false }
+        // Whoever says “no” or “wait” means what is happening now. With “I mean the other one”, only what changes nothing goes on.
+        let words = speech.map { reply.news(in: $0) } ?? murmur
+        guard !Speech.halts(words), isHarmless || !Speech.corrects(words) else { return false }
+        // What was asked for before these words goes on, until they turn it another way.
+        guard let speech, reply.stage != nil, !isWhole else { return reply.stage != .speaking || isHarmless }
+        // Opening something takes the longest and is soon closed again. Everything else needs to know that the words are for Volaire.
+        switch step {
+        case .open, .look, .gather, .wait: if isHarmless { return true }
+        default: break
+        }
+        guard speech.words.isMeant else { return false }
+        if isHarmless { return true }
+        // “Rename it to report, and then …” is as good as finished where the “and” begins. During a task, reasons and thanks need not be over either.
+        guard let known = reply.known, let added = reply.added(in: speech.words.text) else { return false }
+        return Self.goesAhead(step, added, after: known) || !guessing && (added.isEmpty || Speech.explains(added))
+    }
+
+    /// Whether `step`, which is for the words that are `known`, can go ahead although others have followed.
+    private static func goesAhead(_ step: Step, _ added: String, after known: String) -> Bool {
+        if Speech.adds(added, after: known) { return true }
+        guard case let .click(_, button, count, _, held) = step, button == .left, count == 1, held.isEmpty else { return false }
+        return Speech.startsOver(added, after: known)
+    }
+
+    private func isHarmless(_ step: Step?, on target: Target?, _ reply: Reply) async -> Bool {
+        guard let step, reply.stage != nil else { return false }
+        // Without a target, nobody knows yet. It is asked again as soon as there is one.
+        guard let isHarmless = Speech.mayRun(step) else { return target.map { Consequence.isHarmless(step, on: $0) } ?? true }
+        return isHarmless ? await isPlain(step) : false
     }
 
     /// An app in one of the usual folders only opens. One that somebody made themselves, such as a shortcut, can do its work right away.
@@ -1082,11 +1421,22 @@ public actor Pilot {
         return ["/Applications/", "/System/Applications/", "/System/Library/CoreServices/Finder.app"].contains(where: path.hasPrefix)
     }
 
-    /// The panel shows plain text. A link becomes its words and its site.
+    /// The user reads plain text. Only links stay, each under the name of its site, so nobody has to trust what it is called.
     static func plain(_ words: String) -> String {
-        words.replacing(#/\[([^\[\]]+)\]\((https?:\/\/[^\s()]+)\)/#) { "\($0.1)" + (URL(string: String($0.2))?.host().map { " (\($0))" } ?? "") }
+        words.replacing(#/\(?\[([^\[\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)\)?/#) { found in
+            guard let name = site(String(found.2)) else { return String(found.1) }
+            let words = found.1.lowercased()
+            // The search names a source by its site already.
+            return (words == name || words == "www." + name ? "" : found.1 + " ") + "[\(name)](\(found.2))"
+        }
             .replacing(#/\*\*([^*\n]+)\*\*/#) { $0.1 }
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The site that an address opens, such as `apple.com`, in the letters of the network. Nil when that is not a site.
+    public static func site(_ address: String) -> String? {
+        guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased()), let host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return nil }
+        return host.hasPrefix("www.") && host.dropFirst(4).contains(".") ? String(host.dropFirst(4)) : host
     }
 
     private func handle(_ line: String, in reply: inout Reply) async throws {
@@ -1100,11 +1450,19 @@ public actor Pilot {
         if reply.lines == 1 { meter.firstCommand = hostTime() - reply.sent }
         trace?("line", line)
         (reply.reach, reply.step, reply.isNamed, reply.area, reply.target) = (.none, nil, false, nil, nil)
+        isCarrying = true
+        defer { isCarrying = false }
         do {
             let (step, isFinal) = try Step.read(line)
+            if isThinking {
+                let mine = epoch
+                claim(for: step)
+                // The user was at work, so the step has to wait. What was said before it does not.
+                if mine != epoch { keepAnswer(of: reply) }
+            }
             try await hearOut(step, reply)
             // A step the Mac has already done counts, even if the user cut in right after it.
-            defer { if reply.reach == .finished { reply.ran.append(reply.step ?? step) } }
+            defer { if reply.reach == .finished { reply.ran.append(reply.step ?? step); cuts = 0 } }
             if let next = try await carry(out: step, isFinal: isFinal, in: &reply) { reply.outcome = merge(next, after: reply.ran) }
             reply.reach = .finished
         } catch let error as Step.Unreadable {
@@ -1112,17 +1470,25 @@ public actor Pilot {
         } catch let error as Refusal {
             reply.problem = "“\(line.prefix(80))” \(reply.reach == .none ? "did not run" : "stopped partway"): \(error.reason)."
         }
-        if let problem = reply.problem { trace?("problem", problem) }
+        if let problem = reply.problem {
+            trace?("problem", problem)
+            isRefused = true
+            // Nothing more comes of it, and it can go on writing for long.
+            if hasRequest { turnAway(after: 0.3) }
+        }
+        // The rest of the reply is about older words.
+        if overtaken { throw Overtaken() }
     }
 
     private func remember(_ request: LiveRequest, _ reply: Reply) {
         isOpen = false
         // The conversation may have been dropped while this reply was still running.
         guard request.chain == chain else { return }
-        // Words that came later than these say nothing about them.
-        if speech?.sent != nil || takesBack, !isWhole, reply.stage != nil, reply.usage == nil, reply.ran.isEmpty, reply.reach == .none {
-            // As if it had never been asked. The next request has all of the words.
-            inbox = reply.before.inbox + inbox
+        // Words that came later than these say nothing about them. A stop does, and what was stopped must not start again.
+        let isUnanswered = !stopping && reply.stage == nil && reply.epoch != epoch && reply.call == nil && reply.words.isEmpty
+        if isUnanswered || reply.stage != nil && (speech?.sent != nil || takesBack), !isWhole, reply.usage == nil, reply.ran.isEmpty, reply.reach == .none {
+            // As if it had never been asked. The next request has all of the words, but none that were stopped.
+            inbox = (stopping ? Self.dropped(from: reply.before.inbox) : reply.before.inbox) + inbox
             extras = reply.before.extras
             extras.texts = []
             (sentChanges, shown, tipped) = (reply.before.sentChanges, reply.before.shown, reply.before.tipped)
@@ -1132,22 +1498,29 @@ public actor Pilot {
             chain += 1
             return
         }
+        // What the model has opened by itself need not open once more.
+        if !reply.isOwn, reply.ran.contains(where: { if case .open = $0 { true } else { false } }) { speech?.opened = .max }
         history += request.fresh
-        shown = reply.stage != nil && reply.reach != .begun && !reply.ran.contains(where: \.acts) ? reply.scene : nil
+        // With something of their own that did not open, no picture was sent.
+        shown = !reply.isOwn && reply.stage != nil && reply.reach != .begun && !reply.ran.contains(where: \.acts) ? reply.scene : nil
         call = nil
         if !reply.words.isEmpty { history.append(.said(reply.words)) }
         if let id = reply.call {
             history.append(.call(id: id, commands: reply.commands))
             call = id
-            let fact = if !reply.complete || (reply.problem == nil && reply.ran.count < reply.lines) {
+            let fact = if let problem = reply.problem { "\(reply.ran.count) of \(reply.lines) lines ran. " + problem } else if !reply.complete || reply.ran.count < reply.lines {
                 "Cut short after \(reply.ran.count) lines\(reply.reach == .begun ? " and part of the next" : ""). Nothing after that ran."
-            } else if let problem = reply.problem { "\(reply.ran.count) of \(reply.lines) lines ran. " + problem } else { "All lines ran." }
+            } else { "All lines ran." }
             inbox.insert(.fact(fact), at: 0)
         }
         if let takenBack { inbox.append(takenBack) }
         // The server knows a different ending of a reply that was cut short, so it cannot be continued there.
         if reply.usage == nil { chain += 1 }
         if let usage = reply.usage, usage.input + usage.output > limits.contextTokens { startOver() }
+    }
+
+    private func ends(_ step: Step) -> Bool {
+        switch step { case .ask, .done: true; default: false }
     }
 
     private func ends(_ outcome: Outcome) -> Bool {
@@ -1186,6 +1559,13 @@ public actor Pilot {
             try await gather(words, in: &reply)
             return .look
         case .wait(let seconds): return .wait(seconds)
+        case .draw(let drawing):
+            try await draw(drawing, in: &reply)
+            return nil
+        case .clear:
+            await world.clear()
+            awaitsUser = false
+            return nil
         case .note(let text):
             journal.append((.note, text))
             return nil
@@ -1195,9 +1575,9 @@ public actor Pilot {
             answers.append(text)
             journal.append((.note, "You told the user: " + text))
             return nil
-        case .ask(let text): return .ask(text)
+        case .ask(let text): return .ask(Self.plain(text))
         case .done(let text): return .done(Self.plain(text), verified: true)
-        case .click, .hover, .drag, .scroll, .type, .press, .open, .menu: break
+        case .click, .hover, .drag, .scroll, .type, .press, .open, .menu: (guiding, awaitsUser) = (false, false)
         }
 
         var step = step, spots = Self.spots(step)
@@ -1236,10 +1616,13 @@ public actor Pilot {
             guard let point = reply.scene.lens(spot.display)?.point(spot) else { throw Refusal(reason: HandsIssue.offscreen.localizedDescription) }
             return point
         }
+        // What a click does before the user has finished depends on what is there.
+        if reply.stage != nil, case .click = step, let point = points.first { try await hearOut(step, on: await world.target(at: point), reply) }
         // The first action of a reply is aimed at the picture the model saw. Later ones build on it.
         if !reply.ran.contains(where: \.acts) { try await requireUnchanged(step, spots, since: reply.scene, points, except: reply.names) }
         else if !reply.isNamed { try await pace(step, reply) }
         reply.step = step
+        if let point = points.first { report(.aims(point)) }
 
         var deed = deed(step, at: points)
         if Self.changesFolder(step) { deed.title = await title() }
@@ -1269,6 +1652,36 @@ public actor Pilot {
         return .acted(deed)
     }
 
+    /// Draws over the screen. What has a name is found where it is now.
+    private func draw(_ drawing: Drawing, in reply: inout Reply) async throws {
+        var sketch = Sketch(drawing.shape, text: Self.plain(drawing.text), tint: drawing.tint, filled: drawing.filled)
+        report(.status(drawing.shape == .point && !sketch.text.isEmpty ? sketch.text : "Drawing"))
+        if drawing.spots.contains(where: { $0.name != nil }) {
+            try await requireFront(&reply)
+            if let unsettled { try await settle(after: unsettled) }
+        }
+        for spot in drawing.spots {
+            if let name = spot.name {
+                let (place, area) = try await find(name, 0, scrolling: false, reply)
+                sketch.points.append(place)
+                // Around the control, not through its letters.
+                sketch.area = area.insetBy(dx: -7, dy: -5)
+                continue
+            }
+            guard !reply.replaced else { throw Refusal(reason: "the screen was just replaced, so its places are unknown. Look first, or write the control's name in quotes") }
+            guard let lens = reply.scene.lens(spot.display), let point = lens.point(spot) else { throw Refusal(reason: HandsIssue.offscreen.localizedDescription) }
+            sketch.points.append(point)
+            guard let size = drawing.size else { continue }
+            let across = lens.bounds.width / lens.picture.width, down = lens.bounds.height / lens.picture.height
+            sketch.area = CGRect(x: point.x, y: point.y, width: size.width * across, height: size.height * down)
+        }
+        try proceed(reply)
+        await world.draw(sketch)
+        if drawing.shape == .point { (guiding, awaitsUser) = (true, true) }
+        journal.append((.step, "Drew \(drawing.shape.rawValue) at \(Int(sketch.extent.midX)),\(Int(sketch.extent.midY)) \(sketch.text)"))
+        trace?("drew", "\(sketch)")
+    }
+
     // MARK: Names
 
     /// Puts places where the model wrote names. Anything less than certain ends the call, and the next one begins with a picture.
@@ -1291,17 +1704,7 @@ public actor Pilot {
         var found: [Spot] = []
         for spot in Self.spots(step) {
             guard let name = spot.name else { found.append(spot); continue }
-            var scrolled = false, place = CGPoint.zero, area = CGRect.zero
-            try await search(patience, reply) {
-                switch await self.world.find(name, scrolling: !scrolled) {
-                case let .one(point, all): (place, area) = (point, all); return nil
-                case .none: return ("nothing in the window in front is called exactly “\(name)”", true)
-                case .several(let count): return ("\(count) things in front are called “\(name)”. Use the X,Y of the one you mean", false)
-                case .dimmed: return ("“\(name)” is dimmed, so it cannot be used right now", true)
-                case .hidden: scrolled = true; return ("“\(name)” is covered or out of sight", true)
-                case .silent: return ("the app in front does not say what everything in it is called. Use X,Y there", false)
-                }
-            }
+            let (place, area) = try await find(name, patience, scrolling: true, reply)
             guard let lens = reply.scene.shots.map(\.lens).first(where: { $0.bounds.contains(place) }) else { throw Refusal(reason: HandsIssue.offscreen.localizedDescription) }
             // It just said where the name is, so it can also say what is there.
             answered.insert(world.frontPID)
@@ -1310,6 +1713,21 @@ public actor Pilot {
             if reply.area == nil { reply.area = area }
         }
         return step.placed(at: found)
+    }
+
+    private func find(_ name: String, _ patience: Double, scrolling: Bool, _ reply: Reply) async throws -> (place: CGPoint, area: CGRect) {
+        var scrolls = scrolling, place = CGPoint.zero, area = CGRect.zero
+        try await search(patience, reply) {
+            switch await self.world.find(name, scrolling: scrolls) {
+            case let .one(point, all): (place, area) = (point, all); return nil
+            case .none: return ("nothing in the window in front is called exactly “\(name)”", true)
+            case .several(let count): return ("\(count) things in front are called “\(name)”. Use the X,Y of the one you mean", false)
+            case .dimmed: return ("“\(name)” is dimmed, so it cannot be used right now", true)
+            case .hidden: scrolls = false; return ("“\(name)” is covered or out of sight", true)
+            case .silent: return ("the app in front does not say what everything in it is called. Use X,Y there", false)
+            }
+        }
+        return (place, area)
     }
 
     /// Tries until there is no problem, for as long as something can still be on its way. `passes` tells whether more time can help at all.
@@ -1469,7 +1887,7 @@ public actor Pilot {
             guard case .press(let chord) = step, !chord.modifiers.isDisjoint(with: [.command, .control]) else { return }
             try await Task.sleep(for: .milliseconds(60))
             patience = 0.12
-        case .open, .hover, .scroll, .look, .gather, .wait, .note, .say, .ask, .done: return
+        case .open, .hover, .scroll, .look, .gather, .wait, .draw, .clear, .note, .say, .ask, .done: return
         }
         let limit = hostTime() + patience
         while !shows(before), hostTime() < limit { await world.changed(within: 0.02) }
@@ -1539,14 +1957,14 @@ public actor Pilot {
         let written = written.pid == aim.target.pid ? written.text : ""
         var subject = aim.target
         if subject.role == "AXMenuItem" { subject.selected += menuIsFor }
-        func judged() -> Consequence.Verdict { Consequence.judge(step, on: subject, landing: aim.landing, at: points, typed: Self.isPointed(step) ? "" : typed, written: written, said: said, final: isFinal, trusted: trusted.contains(subject.pid)) }
+        func judged(_ said: String) -> Consequence.Verdict { Consequence.judge(step, on: subject, landing: aim.landing, at: points, typed: Self.isPointed(step) ? "" : typed, written: written, said: said, final: isFinal, trusted: trusted.contains(subject.pid)) }
         if case .drag = step, subject.bundle == "com.apple.finder", let point = points.first {
             // The other files that are selected go along. If Finder does not say which, the question must not name only one.
             let along = await world.selection(at: point)
             (subject.files, subject.selected, subject.fileCount) = (along?.files ?? [], along?.selected ?? [], along?.fileCount ?? 9)
             try proceed(reply)
         }
-        var verdict = judged()
+        var verdict = judged(said)
         // A command does what its keys do, so the rules for those hold as well.
         // Without Command, most of them would be typing where the keyboard is, and a command types nothing.
         let keys = aim.target.shortcut.flatMap { $0.modifiers.contains(.command) || $0.key.count > 1 || Places.isJetBrains(aim.target) ? $0 : nil }
@@ -1555,7 +1973,14 @@ public actor Pilot {
             try proceed(reply)
         }
         switch verdict {
-        case .go: break
+        case .go:
+            // What goes only because the user has said so may be what they are taking back right now.
+            let isWished = (sound || speech != nil) && judged("") != .go, isHarmless = await isHarmless(step, on: subject, reply)
+            // The words that turned the work can have come after the last look at them.
+            guard isWished || overtaken || !mayGo(step, isHarmless, reply) else { break }
+            let before = try await world.scene()
+            try await hearOut(isWished ? nil : step, on: subject, reply)
+            try await requireSame(step, spots, points, aim, since: before, reply)
         case .refuse(let reason): throw Refusal(reason: reason)
         case .confirm(let question, let matter):
             // Not even a question comes from half a sentence.
@@ -1584,7 +2009,7 @@ public actor Pilot {
         try proceed(reply)
         if case .menu = step, world.frontPID != aim.target.pid { throw Refusal(reason: "another app came to the front") }
         report(.status(Self.describe(step)))
-        if case .open = step { hasOpened = true }
+        hasActed = true
         if let wish { spent.insert(wish) }
         let opened: pid_t?
         do { opened = try await world.perform(Self.tamed(step, on: aim.target, said: said), at: points) } catch let error as HandsIssue {
@@ -1600,13 +2025,27 @@ public actor Pilot {
         reply.reach = .begun
         // Every check of the place is over. Until here, one that failed before stays allowed.
         if Self.isPointed(step) { (staleSpot, staleControl) = (nil, nil) }
-        if case .open = step { speech?.hasOpened = true }
         if meter.firstAction == nil { meter.firstAction = reply.stage == .speaking ? 0 : hostTime() - asked }
         meter.actions += 1
+        lend(step, at: points, to: aim.target)
         follow(step, at: points, to: aim.target, opened: opened, in: &reply)
         reply.led = reply.led || leads
         // Attaching a file finishes nothing.
         if let approved, approved != .upload, Self.isPressing(step) { self.written.text = "" }
+    }
+
+    /// The user's pointer is where the step has put it.
+    private func lend(_ step: Step, at points: [CGPoint], to target: Target) {
+        guard let point = points.last else { return }
+        switch step {
+        case .click:
+            perch = Perch(at: point, opens: true, after: perch)
+            // Nothing closes when the pointer leaves a field, so there is no need to wait for the next look.
+            if Places.isText(target.role), perch?.opening == nil { perch = nil; world.giveBack() }
+        case .hover: perch = Perch(at: point, opens: true, after: perch)
+        case .drag, .scroll: perch = Perch(at: point, opens: false, after: perch)
+        default: break
+        }
     }
 
     /// Works out where the keyboard should be after a step, and what has been typed there.
@@ -1834,6 +2273,9 @@ public actor Pilot {
         trace?("confirm", question)
         let before = try await world.scene()
         try proceed(reply)
+        // Nothing that was drawn may cover the question, or say something else about it.
+        await world.clear()
+        try proceed(reply)
         questions += 1
         hasAsked = true
         let id = questions
@@ -1904,6 +2346,8 @@ public actor Pilot {
         case .look: return "Looking closer"
         case .gather: return "Reading"
         case .wait: return "Waiting"
+        case .draw(let drawing): return drawing.shape == .point ? "Pointing" : "Drawing"
+        case .clear: return "Clearing"
         case .note, .say, .ask, .done: return ""
         }
     }

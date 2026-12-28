@@ -21,6 +21,18 @@ public final class Microphone: Ear, @unchecked Sendable {
 
     public init() {}
 
+    /// What macOS calls the microphone that is chosen now. Nil without one.
+    public static var name: String? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var device = AudioObjectID(0), size = UInt32(MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr, device != 0 else { return nil }
+        address.mSelector = kAudioObjectPropertyName
+        var name: Unmanaged<CFString>?
+        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &name) == noErr, let name else { return nil }
+        return name.takeRetainedValue() as String
+    }
+
     /// Asks the user the first time.
     public static func allowed() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -129,11 +141,16 @@ public struct OtherSound: Equatable, Sendable {
             let plays = value(process, kAudioProcessPropertyIsRunningOutput) == 1, records = value(process, kAudioProcessPropertyIsRunningInput) == 1
             guard plays || records else { continue }
             let app = name(process)
+            if isOurs(app) { continue }
             if plays { sound.playing.append(app) }
             if records { sound.recording.append(app) }
         }
         return sound
     }
+
+    /// macOS hands the sound of the Mac to Volaire through this service, which then looks like an app that records. That is no call.
+    /// At any other time it may be someone who records the screen and talks to that.
+    static func isOurs(_ app: String, now: Date = Date()) -> Bool { app == "com.apple.replayd" && now < Playback.listensUntil.withLock { $0 } }
 
     private static func value(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)

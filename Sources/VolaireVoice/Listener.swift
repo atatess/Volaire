@@ -20,6 +20,13 @@ public actor Listener: Listening {
     private let ear: any Ear
     private let languages: [Locale]
     private let names: [String]
+    /// Reads English, if it is there.
+    private var reader: (any Reads)?
+    private let english: Int?
+    /// The sound that may have to be read again, and how much there was before it, in samples.
+    private var kept: [Int16] = [], dropped = 0
+    /// Since when it reads, on the clock of the sound.
+    private var reading: Double?, failures = 0
     private var turns: Turns
     private var scribe: Scribe?
     private var closed = false
@@ -28,29 +35,42 @@ public actor Listener: Listening {
     /// Stands still while the Mac sleeps.
     private var newest = SuspendingClock.now
     private let report: @Sendable (Heard) -> Void
+    /// Told about ten times a second how loud it is, from 0 to 1.
+    private let loudness: (@Sendable (Double) -> Void)?
 
     /// Listens for all of these languages at once. The first one is expected.
-    public init(_ languages: [Locale], names: [String] = [], ear: any Ear, limits: Turns.Limits = .init(), report: @escaping @Sendable (Heard) -> Void) {
+    public init(_ languages: [Locale], names: [String] = [], ear: any Ear, reader: (any Reads)? = nil, limits: Turns.Limits = .init(), loudness: (@Sendable (Double) -> Void)? = nil,
+                report: @escaping @Sendable (Heard) -> Void) {
         self.languages = languages
         self.names = names
         self.ear = ear
         self.report = report
-        turns = Turns(limits, tongues: languages.count)
+        self.loudness = loudness
+        self.reader = reader
+        english = languages.firstIndex { $0.language.languageCode?.identifier == "en" }
+        turns = Turns(limits, tongues: languages.count, reader: reader == nil ? nil : english, names: names)
+    }
+
+    /// The reader was not ready when this began. macOS prepares it for a while the first time.
+    public func use(_ reader: any Reads) {
+        guard self.reader == nil, let english, failures == 0 else { return }
+        self.reader = reader
+        turns.startReading(english)
     }
 
     public func run() async throws {
         defer { ear.close() }
         // People speak right after the shortcut. What they say waits while the recogniser gets ready.
         async let open = ear.open()
-        let scribe = try await Scribe(languages, names: names)
+        let scribe = try await Scribe(languages, names: names, reader: reader == nil ? nil : english)
         self.scribe = scribe
-        let reader = Task {
+        let taking = Task {
             for await written in scribe.written { self.wrote(written) }
             // It never ends by itself while someone listens.
             self.fail(.stopped)
         }
         defer {
-            reader.cancel()
+            taking.cancel()
             Task { await scribe.end() }
         }
         let sound = try await open
@@ -63,7 +83,7 @@ public actor Listener: Listening {
             while (try? await Task.sleep(for: .seconds(1))) != nil { if self.newest.duration(to: .now) > .seconds(4) { self.fail(.microphone) } }
         }
         defer { watch.cancel() }
-        var silent = 0
+        var silent = 0, loudest = -90.0, heard = 0
         for try await samples in sound {
             guard !closed, issue == nil else { break }
             newest = .now
@@ -73,14 +93,62 @@ public actor Listener: Listening {
                 if silent > Int(4 * Scribe.rate) { throw VoiceIssue.microphone }
             }
             await scribe.hear(samples)
+            if reader != nil { kept += samples } else { dropped += samples.count }
             // Short looks at the loudness, or a click of a key would count as much as a word.
             for start in stride(from: 0, to: samples.count, by: 320) {
                 let part = samples[start..<min(start + 320, samples.count)]
-                tell(turns.sound(Loudness.of(part), lasting: Double(part.count) / Scribe.rate))
+                let level = Loudness.of(part)
+                loudest = max(loudest, level)
+                tell(turns.sound(level, lasting: Double(part.count) / Scribe.rate))
+            }
+            readOn()
+            heard += samples.count
+            if let loudness, heard > Int(Scribe.rate / 10) {
+                // A quiet room is about 60 decibels below the loudest sound, and a voice close by about 25.
+                loudness(max(0, min(1, (loudest + 58) / 38)))
+                (loudest, heard) = (-90, 0)
             }
         }
         if let issue, !closed { throw issue }
         if !closed { tell(turns.finish()) }
+    }
+
+    /// Reads what has come since the last time, together with what was before it. One reading at a time.
+    private func readOn() {
+        guard let reader, english != nil else { return }
+        if let reading {
+            // It takes less than a tenth of a second. Something is wrong with it, and nobody waits for that.
+            if turns.time - reading > 3 { giveUp() }
+            return
+        }
+        let old = Int(turns.needs * Scribe.rate) - dropped
+        if old > Int(Scribe.rate) { (kept, dropped) = (Array(kept.dropFirst(old)), dropped + old) }
+        guard let part = turns.unread else { return }
+        let from = max(0, Int(part.lowerBound * Scribe.rate) - dropped), to = min(kept.count, Int(part.upperBound * Scribe.rate) - dropped)
+        guard from < to else { return }
+        reading = turns.time
+        let sound = Array(kept[from..<to])
+        Task(priority: .userInitiated) {
+            let words = try? await reader.read(sound)
+            self.reading = nil
+            guard self.reader != nil else { return }
+            guard let words else {
+                self.failures += 1
+                if self.failures > 2 { self.giveUp() }
+                return
+            }
+            self.failures = 0
+            let start = part.lowerBound
+            self.tell(self.turns.read(words.map { ReadWord($0.text, from: start + $0.from, to: start + $0.to, sure: $0.sure) }, in: part))
+        }
+    }
+
+    /// Dictation goes on alone.
+    private func giveUp() {
+        failures = max(1, failures)
+        dropped += kept.count
+        (reader, kept) = (nil, [])
+        turns.stopReading()
     }
 
     private func fail(_ why: VoiceIssue) {

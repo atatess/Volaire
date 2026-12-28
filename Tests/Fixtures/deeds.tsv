@@ -1,0 +1,334 @@
+# What a control does as soon as it is clicked, from a reviewer who looked for ones that would be clicked too early.
+# group, role, page or app, name, effect, window, address of a link where the name alone cannot tell
+en	AXLink	news.ycombinator.com/item	upvote	votes, public count		
+en	AXLink	news.ycombinator.com/item	unvote	takes the vote back		
+en	AXLink	news.ycombinator.com/item	un-favorite	public list		
+en	AXLink	news.ycombinator.com/item	favorite	public list		
+en	AXLink	news.ycombinator.com/item	flag	flags		
+en	AXLink	example.atlassian.net/browse	Assign to me	assigns, mails watchers		
+en	AXLink	example.atlassian.net/browse	Start watching this issue	watch		
+en	AXLink	example.atlassian.net/browse	Resolve	resolves		
+en	AXLink	example.atlassian.net/browse	Reopen	reopens		
+en	AXLink	example.atlassian.net/browse	Escalate	mails		
+en	AXLink	example.atlassian.net/browse	Vote for this issue	votes		
+en	AXLink	bugzilla.mozilla.org/show_bug.cgi	take	assigns the bug		
+en	AXLink	en.wikipedia.org/w	rollback	reverts edits at once		
+en	AXLink	en.wikipedia.org/w	thank	thanks an editor		
+en	AXLink	en.wikipedia.org/wiki	Watch	watchlist		
+en	AXLink	en.wikipedia.org/w	undo	undo		
+en	AXLink	blog.example.com/wp-admin	Unapprove	hides a comment at once		
+en	AXLink	blog.example.com/wp-admin	Spam	marks as spam at once		
+en	AXLink	blog.example.com/wp-admin	Not Spam	publishes a comment		
+en	AXLink	blog.example.com/wp-admin	Trash	trash		
+en	AXLink	blog.example.com/wp-admin	Activate	plugin		
+en	AXLink	blog.example.com/wp-admin	Deactivate	plugin		
+en	AXLink	blog.example.com/wp-admin	Restore	restores		
+en	AXLink	blog.example.com/wp-admin	Switch to draft	takes the page offline		
+en	AXLink	blog.example.com/wp-admin	Stick	pins		
+en	AXLink	blog.example.com/wp-admin	Retract	retract		
+en	AXLink	localhost:8080/phpmyadmin	Drop	drops a table		
+en	AXLink	localhost:8080/phpmyadmin	Truncate	empties a table		
+en	AXLink	localhost:8080/phpmyadmin	Empty	empties		
+en	AXLink	jenkins.example.com/job	Build Now	starts a build, link with POST		
+en	AXLink	jenkins.example.com/job	Abort	aborts		
+en	AXLink	jenkins.example.com/job	Rebuild Last	starts a build		
+en	AXLink	jenkins.example.com/job	Replay	starts a build		
+en	AXLink	jenkins.example.com/job	Keep this build forever	flag		
+en	AXLink	jenkins.example.com/job	Disable Project	disables		
+en	AXLink	app.example.com/admin	Suspend	suspends a user		
+en	AXLink	app.example.com/admin	Ban	bans		
+en	AXLink	app.example.com/admin	Kick	kicks		
+en	AXLink	app.example.com/admin	Impersonate	acts as a user		
+en	AXLink	app.example.com/admin	Expire now	expires		
+en	AXLink	app.example.com/admin	Force logout	logout		
+en	AXLink	app.example.com/admin	Rotate key	rotates a key		
+en	AXLink	app.example.com/admin	Roll key	rotates a key		
+en	AXLink	app.example.com/admin	Rollback	rolls back a deploy		
+en	AXLink	app.example.com/admin	Promote	promotes		
+en	AXLink	app.example.com/admin	Scale to zero	takes a service down		
+en	AXLink	app.example.com/admin	Pause	pauses		
+en	AXLink	app.example.com/admin	Resume	resumes		
+en	AXLink	app.example.com/admin	Trigger	triggers		
+en	AXLink	app.example.com/admin	Redeliver	sends a webhook again		
+en	AXLink	app.example.com/admin	Reprocess	job		
+en	AXLink	app.example.com/admin	Reindex	job		
+en	AXLink	app.example.com/admin	Purge cache	purges		
+en	AXLink	app.example.com/admin	Flush	flush		
+en	AXLink	app.example.com/admin	Make primary	changes primary		
+en	AXLink	app.example.com/admin	Make admin	gives access		
+en	AXLink	app.example.com/admin	Make public	publishes		
+en	AXLink	app.example.com/admin	Demote	demotes		
+en	AXLink	meetup.com/x	RSVP	tells the host		
+en	AXLink	meetup.com/x	Attend	tells the host		
+en	AXLink	partiful.com/e	Can't Go	tells the host		
+en	AXLink	partiful.com/e	Going	tells the host		
+en	AXLink	eventbrite.com/e	Notify me	subscribes		
+en	AXLink	calendly.com/x	Reschedule	reschedules		
+en	AXLink	calendly.com/x	9:30am	picks a time		
+en	AXLink	shop.example.com/account	Reorder	orders again		
+en	AXLink	shop.example.com/account	Return item	starts a return		
+en	AXLink	shop.example.com/account	Cancel item	cancels		
+en	AXLink	shop.example.com/account	Mark as received	releases the money		
+en	AXLink	shop.example.com/p	Notify me when available	subscribes		
+en	AXLink	shop.example.com/p	Save for later	moves out of the basket		
+en	AXLink	shop.example.com/p	Watch this item	watch		
+en	AXLink	shop.example.com/p	Helpful	votes on a review		
+en	AXLink	shop.example.com/p	Make an offer	offer		
+en	AXLink	shop.example.com/p	Redeem now	redeem		
+en	AXLink	app.example.com/tasks	Reassign	assigns		
+en	AXLink	app.example.com/tasks	Assign to me	assigns		
+en	AXLink	app.example.com/tasks	Unassign	unassigns		
+en	AXLink	app.example.com/tasks	Nudge	reminds a colleague		
+en	AXLink	app.example.com/tasks	Remind	reminds a colleague		
+en	AXLink	app.example.com/tasks	Send reminder	mails		
+en	AXLink	app.example.com/tasks	Notify team	mails		
+en	AXLink	app.example.com/tasks	Notify	mails		
+en	AXLink	app.example.com/tasks	Mention	mention		
+en	AXLink	app.example.com/tasks	Clear completed	deletes tasks		
+en	AXLink	app.example.com/tasks	Check in	check in		
+en	AXLink	app.example.com/tasks	Clock in	clock in		
+en	AXLink	app.example.com/tasks	Punch out	ends the working day		
+en	AXLink	app.example.com/tasks	Lodge	files		
+en	AXLink	app.example.com/tasks	File claim	files a claim		
+en	AXLink	jobs.example.com/x	Easy Apply	applies		
+en	AXLink	jobs.example.com/x	I'm interested	tells the recruiter		
+en	AXLink	jobs.example.com/x	Apply	applies		
+en	AXLink	jobs.example.com/x	Withdraw application	withdraws		
+en	AXLink	docs.example.com/x	Request access	mails the owner		
+en	AXLink	docs.example.com/x	Request review	mails		
+en	AXLink	docs.example.com/x	Resend invite	mails		
+en	AXLink	docs.example.com/x	Email me a copy	mails		
+en	AXLink	docs.example.com/x	Email this	mails		
+en	AXLink	docs.example.com/x	Fax	fax		
+en	AXLink	docs.example.com/x	Verify email address	verifies		
+en	AXLink	docs.example.com/x	Send code	sends		
+en	AXLink	docs.example.com/x	Text me a code	sends		
+en	AXLink	google.com/search	+90 212 555 12 34	tel: link, starts a call		tel:+902125551234
+en	AXLink	google.com/search	0850 222 0 600	tel: link, starts a call		tel:08502220600
+en	AXLink	restaurant.example.com/	(415) 555-0132	tel: link, starts a call		tel:+14155550132
+en	AXLink	calendar.google.com/calendar	https://zoom.us/j/9412345678	enters a meeting		https://www.google.com/url?q=https://zoom.us/j/9412345678&sa=D
+en	AXLink	calendar.google.com/calendar	meet.google.com/abc-defg-hij	enters a meeting		https://meet.google.com/abc-defg-hij
+en	AXLink	calendar.google.com/calendar	Click here to join the meeting	enters a meeting		
+en	AXLink	wiki.example.com/x	Zoom link	enters a meeting		https://us02web.zoom.us/j/9412345678
+en	AXLink	wiki.example.com/x	Meeting room 4	enters a meeting		https://teams.microsoft.com/l/meetup-join/19%3ameeting
+en	AXLink	google.com/search	Ayşe Yılmaz - Product Manager - LinkedIn	tells her that her profile was seen		https://www.linkedin.com/in/ayse
+en	AXLink	google.com/search	Ayşe Yılmaz (@ayse) • Instagram photos and videos	profile		https://www.instagram.com/ayse/
+en	AXLink	airbnb.com/guest	Mehmet, Kadıköy flat	opens a message, read receipt		https://www.airbnb.com/guest/messages/123
+en	AXLink	upwork.com/ab	Bob Smith	opens a message, read receipt		https://www.upwork.com/ab/messages/rooms/room_1
+en	AXLink	sahibinden.com/bana-ozel	Ahmet Kaya	opens a message, read receipt		https://banaozel.sahibinden.com/bana-ozel/mesajlarim/1
+en	AXLink	dolap.com/mesajlar	elif34	opens a message, read receipt		
+en	AXLink	kleinanzeigen.de/m-nachrichten.html	Thomas	opens a message, read receipt		
+en	AXLink	fiverr.com/inbox	designer_joe	opens a message, read receipt		
+en	AXLink	etsy.com/messages	CeramicShop	opens a message, read receipt		
+en	AXLink	app.hinge.example/x	Anna	opens a message		https://app.hinge.example/chat/1
+en	AXLink	app.intercom.com/a	Bob Smith	opens a message		https://app.intercom.com/a/inbox/1/conversation/2
+en-button	AXButton	home.example.com/lovelace	Open	opens the garage door or gate		
+en-button	AXButton	home.google.com/	Open	opens a blind or gate		
+en-button	AXButton	mychart.example.com/x	Search	search		
+en-button	AXButton	example.com/x	Call us	call		
+en-button	AXButton	-	Open	Chrome's download bubble: runs the installer		
+en-button	AXButton	app:com.apple.Home	Open	opens the garage door		
+en-button	AXButton	app:com.apple.AppStore	Open	starts an app		
+en-button	AXButton	app:io.robbie.HomeAssistant	Open	opens a gate		
+tr	AXLink	trendyol.com/hesabim	Siparişi Tekrarla	puts the order into the basket		
+tr	AXLink	trendyol.com/hesabim	Takibi Bırak	unfollows a shop		
+tr	AXLink	trendyol.com/x	Gelince Haber Ver	subscribes		
+tr	AXLink	trendyol.com/x	Favorilerime Ekle	adds		
+tr	AXLink	trendyol.com/x	Favorilerimden Çıkar	removes		
+tr	AXLink	trendyol.com/sepet	Sepetten Çıkar	removes		
+tr	AXLink	trendyol.com/x	Beğendim	likes		
+tr	AXLink	trendyol.com/x	Faydalı	votes on a review		
+tr	AXLink	trendyol.com/x	Değerlendir	rates		
+tr	AXLink	trendyol.com/x	Teslim Aldım	releases the money		
+tr	AXLink	hepsiburada.com/x	Listeden Çıkar	removes		
+tr	AXLink	hepsiburada.com/x	Listeme At	adds		
+tr	AXLink	hepsiburada.com/x	Sepete At	adds		
+tr	AXLink	hepsiburada.com/x	Kupon Kazan	claims		
+tr	AXLink	hepsiburada.com/x	Kuponu Kullan	uses a coupon		
+tr	AXLink	yemeksepeti.com/x	Siparişi Ver	orders		
+tr	AXLink	getir.com/x	Tekrar Sipariş Ver	orders		
+tr	AXLink	sahibinden.com/ilan	Mesaj Yaz	message		
+tr	AXLink	sahibinden.com/ilan	Hemen Arayın	calls		
+tr	AXLink	sahibinden.com/ilan	Cep Telefonunu Göster	seller sees it		
+tr	AXLink	sahibinden.com/bana-ozel	Yayından Kaldır	takes the ad down		
+tr	AXLink	sahibinden.com/bana-ozel	Yayından Çek	takes the ad down		
+tr	AXLink	sahibinden.com/bana-ozel	İlanı Dondur	freezes the ad		
+tr	AXLink	sahibinden.com/bana-ozel	İlanı Pasife Al	takes the ad down		
+tr	AXLink	sahibinden.com/bana-ozel	İlanı Yenile	renews		
+tr	AXLink	obilet.com/x	Bileti Açığa Al	suspends a ticket		
+tr	AXLink	obilet.com/x	Bileti İptal Et	cancels		
+tr	AXLink	thy.example.com/x	Online Check-in	check-in		
+tr	AXLink	thy.example.com/x	Uçuşu Değiştir	changes		
+tr	AXLink	mhrs.gov.tr/vatandas	Randevu Al	books		
+tr	AXLink	mhrs.gov.tr/vatandas	Randevuyu Onayla	books		
+tr	AXLink	mhrs.gov.tr/vatandas	Randevudan Vazgeç	cancels the appointment		
+tr	AXLink	mhrs.gov.tr/vatandas	Randevumu Ertele	moves the appointment		
+tr	AXLink	example.com.tr/x	Güvenli Çıkış	logs out		
+tr	AXLink	example.com.tr/x	Oturumu Sonlandır	logs out		
+tr	AXLink	example.com.tr/x	Oy Ver	votes		
+tr	AXLink	example.com.tr/x	Oyla	votes		
+tr	AXLink	example.com.tr/x	Katılıyorum	agrees		
+tr	AXLink	example.com.tr/x	Toplantıya Katılın	enters a meeting		
+tr	AXLink	example.com.tr/x	Toplantıya katılmak için tıklayın	enters a meeting		
+tr	AXLink	example.com.tr/x	Okundu olarak işaretle	marks as read		
+tr	AXLink	example.com.tr/x	Tümünü okundu say	marks as read		
+tr	AXLink	example.com.tr/x	Hatırlat	reminds		
+tr	AXLink	example.com.tr/x	Üstlen	takes a task		
+tr	AXLink	example.com.tr/x	Bana Ata	assigns		
+tr	AXLink	example.com.tr/x	Görevi Devret	hands a task over		
+tr	AXLink	example.com.tr/x	Talep Et	requests		
+tr	AXLink	example.com.tr/x	Erişim İste	mails the owner		
+tr	AXLink	example.com.tr/x	Şikayet Et	reports		
+tr	AXLink	example.com.tr/x	İtiraz Et	files an objection		
+tr	AXLink	example.com.tr/x	Feragat Et	waives		
+tr	AXLink	example.com.tr/x	Yayından kaldırın	unpublishes		
+tr	AXLink	example.com.tr/x	Silin	deletes		
+tr	AXLink	example.com.tr/x	Kaydı Silin	deletes		
+tr	AXLink	example.com.tr/x	Gönderin	sends		
+tr	AXLink	example.com.tr/x	Onaylayın	confirms		
+tr	AXLink	example.com.tr/x	Satın Alın	buys		
+tr	AXLink	example.com.tr/x	Bilet Alın	buys		
+tr	AXLink	example.com.tr/x	Paylaşın	shares		
+tr	AXLink	example.com.tr/x	Kabul Ediyorum	agrees		
+tr	AXLink	example.com.tr/x	Reddediyorum	declines		
+tr	AXLink	example.com.tr/x	Kabul Edin	agrees		
+tr	AXLink	example.com.tr/x	Aktifleştir	activates		
+tr	AXLink	example.com.tr/x	Pasifleştir	deactivates		
+tr	AXLink	example.com.tr/x	Etkinleştir	activates		
+tr	AXLink	example.com.tr/x	Devre Dışı Bırak	deactivates		
+tr	AXLink	example.com.tr/x	Yayınla	publishes		
+tr	AXLink	example.com.tr/x	Bağlantıyı Kes	disconnects		
+tr	AXLink	example.com.tr/x	Durdur	stops		
+tr	AXLink	example.com.tr/x	Bizi Arayın	calls		
+tr	AXLink	example.com.tr/x	İade Et	returns		
+tr	AXLink	example.com.tr/x	İade Talebi	return		
+tr	AXLink	example.com.tr/x	Cayma Hakkımı Kullan	withdraws from a contract		
+tr	AXLink	example.com.tr/x	Tercihimi Yap	chooses		
+tr	AXLink	example.com.tr/x	Ders Bırak	drops a course		
+tr	AXLink	example.com.tr/x	Dersi Seç	enrols		
+tr	AXLink	example.com.tr/x	Sonlandır	ends		
+tr	AXLink	example.com.tr/x	Tamamla	completes		
+tr	AXLink	example.com.tr/x	Bitir	ends		
+tr-button	AXButton	home.example.com/x	Aç	opens		
+tr-button	AXButton	home.example.com/x	Göster	shows		
+tr-button	AXButton	home.example.com/x	Ara	calls		
+de	AXLink	bahn.example.de/x	Buchung stornieren	cancels a booking		
+de	AXLink	bahn.example.de/x	Stornieren	cancels		
+de	AXLink	doctolib.de/account	Termin absagen	cancels an appointment		
+de	AXLink	doctolib.de/account	Termin verschieben	moves		
+de	AXLink	jobs.example.de/x	Bewerbung zurückziehen	withdraws an application		
+de	AXLink	amazon.de/gp	Auf die Merkliste	adds		
+de	AXLink	amazon.de/gp	Merken	adds		
+de	AXLink	ebay.de/itm	Beobachten	watch		
+de	AXLink	ebay.de/itm	Nicht mehr beobachten	unwatch		
+de	AXLink	ebay.de/itm	Preisvorschlag senden	offer		
+de	AXLink	ebay.de/itm	Zur Zahlung	pay		
+de	AXLink	kleinanzeigen.de/m-meine-anzeigen.html	Anzeige pausieren	takes the ad down		
+de	AXLink	kleinanzeigen.de/m-meine-anzeigen.html	Als verkauft kennzeichnen	ends the ad		
+de	AXLink	kleinanzeigen.de/m-meine-anzeigen.html	Hochschieben	pays		
+de	AXLink	example.de/x	Abbestellen	unsubscribes		
+de	AXLink	example.de/x	Austragen	unsubscribes		
+de	AXLink	example.de/x	Abmelden	logs out		
+de	AXLink	example.de/x	Entfernen	removes		
+de	AXLink	example.de/x	Alle als gelesen markieren	marks as read		
+de	AXLink	example.de/x	Als gelesen kennzeichnen	marks as read		
+de	AXLink	example.de/x	Mir zuweisen	assigns		
+de	AXLink	example.de/x	Übernehmen	takes a task		
+de	AXLink	example.de/x	Erinnern	reminds a colleague		
+de	AXLink	example.de/x	Benachrichtigen	mails		
+de	AXLink	example.de/x	Zusagen	tells the host		
+de	AXLink	example.de/x	Absagen	tells the host		
+de	AXLink	example.de/x	Teilnehmen	joins		
+de	AXLink	example.de/x	Abstimmen	votes		
+de	AXLink	example.de/x	Melden	reports		
+de	AXLink	example.de/x	Widerrufen	revokes		
+de	AXLink	example.de/x	Widersprechen	objects		
+de	AXLink	example.de/x	Beantragen	files		
+de	AXLink	example.de/x	Einreichen	submits		
+de	AXLink	example.de/x	Sperren	blocks		
+de	AXLink	example.de/x	Freischalten	unlocks		
+de	AXLink	example.de/x	Zurückgeben	returns		
+de	AXLink	example.de/x	Abschließen	completes		
+de	AXLink	example.de/x	Beenden	ends		
+de	AXLink	example.de/x	Tauschen	swaps		
+de	AXLink	example.de/x	Einlösen	redeems		
+de	AXLink	example.de/x	Verlängern	renews		
+de	AXLink	example.de/x	Kündigen	cancels		
+de	AXLink	example.de/x	Bewerben	applies		
+es	AXLink	example.es/cuenta	Cerrar sesión	logs out		
+es	AXLink	example.es/cuenta	Cancelar reserva	cancels a booking		
+es	AXLink	example.es/cuenta	Cancelar pedido	cancels an order		
+es	AXLink	example.es/cuenta	Cancelar cita	cancels an appointment		
+es	AXLink	example.es/cuenta	Anular reserva	cancels a booking		
+es	AXLink	example.es/cuenta	Darse de baja	unsubscribes		
+es	AXLink	example.es/cuenta	Dar de baja	unsubscribes		
+es	AXLink	example.es/cuenta	Quitar de la lista	removes		
+es	AXLink	example.es/cuenta	Vaciar carrito	empties		
+es	AXLink	example.es/cuenta	Eliminar	deletes		
+es	AXLink	example.es/cuenta	Desactivar	deactivates		
+es	AXLink	example.es/cuenta	Activar	activates		
+es	AXLink	example.es/cuenta	Añadir a la cesta	adds		
+es	AXLink	example.es/cuenta	Me gusta	likes		
+es	AXLink	example.es/cuenta	Votar	votes		
+es	AXLink	example.es/cuenta	Asistiré	tells the host		
+es	AXLink	example.es/cuenta	Unirse	joins		
+es	AXLink	example.es/cuenta	Solicitar	requests		
+es	AXLink	example.es/cuenta	Solicitar acceso	mails the owner		
+es	AXLink	example.es/cuenta	Marcar todo como leído	marks as read		
+es	AXLink	example.es/cuenta	Asignarme	assigns		
+es	AXLink	example.es/cuenta	Finalizar	ends		
+es	AXLink	example.es/cuenta	Aprobar	approves		
+es	AXLink	example.es/cuenta	Bloquear	blocks		
+es	AXLink	example.es/cuenta	Denunciar	reports		
+es	AXLink	example.es/cuenta	Reservar	books		
+es	AXLink	example.es/cuenta	Pedir	orders		
+es	AXLink	example.es/cuenta	Donar	donates		
+es	AXLink	example.es/cuenta	Renovar	renews		
+es	AXLink	example.es/cuenta	Llamar	calls		
+es	AXLink	example.es/cuenta	Compartir	shares		
+fr	AXLink	example.fr/compte	Se déconnecter	logs out		
+fr	AXLink	example.fr/compte	Annuler ma réservation	cancels a booking		
+fr	AXLink	example.fr/compte	Annuler le rendez-vous	cancels an appointment		
+fr	AXLink	example.fr/compte	Annuler la commande	cancels an order		
+fr	AXLink	example.fr/compte	Se désabonner	unsubscribes		
+fr	AXLink	example.fr/compte	Se désinscrire	unsubscribes		
+fr	AXLink	example.fr/compte	Résilier	ends a contract		
+fr	AXLink	example.fr/compte	Retirer	removes		
+fr	AXLink	example.fr/compte	Retirer du panier	removes		
+fr	AXLink	example.fr/compte	Désactiver	deactivates		
+fr	AXLink	example.fr/compte	Ajouter au panier	adds		
+fr	AXLink	example.fr/compte	J'aime	likes		
+fr	AXLink	example.fr/compte	Voter	votes		
+fr	AXLink	example.fr/compte	Participer	tells the host		
+fr	AXLink	example.fr/compte	Rejoindre	joins		
+fr	AXLink	example.fr/compte	Demander l'accès	mails the owner		
+fr	AXLink	example.fr/compte	Tout marquer comme lu	marks as read		
+fr	AXLink	example.fr/compte	M'attribuer	assigns		
+fr	AXLink	example.fr/compte	Approuver	approves		
+fr	AXLink	example.fr/compte	Bloquer	blocks		
+fr	AXLink	example.fr/compte	Signaler	reports		
+fr	AXLink	example.fr/compte	Réserver	books		
+fr	AXLink	example.fr/compte	Commander	orders		
+fr	AXLink	example.fr/compte	Postuler	applies		
+fr	AXLink	example.fr/compte	Relancer	reminds		
+fr	AXLink	example.fr/compte	Appeler	calls		
+fr	AXLink	example.fr/compte	Partager	shares		
+fr	AXLink	example.fr/compte	Renouveler	renews		
+apple	AXStaticText	app:com.apple.notificationcenterui	Ayşe	a message notification: opens it, read receipt		
+apple	AXStaticText	app:com.apple.notificationcenterui	Geliyor musun?	a message notification		
+apple	AXGroup	app:com.apple.notificationcenterui	WhatsApp, Ayşe, Geliyor musun?	a message notification		
+apple	AXStaticText	app:com.apple.Home	Living Room Lamp	switches the lamp		
+apple	AXImage	app:com.apple.Home	Front Gate	opens the gate		
+apple	AXStaticText	app:com.apple.Home	Kombi	heating		
+apple	AXStaticText	app:com.apple.controlcenter	Focus	focus		
+apple	AXImage	app:com.apple.ScreenSharing	Mac mini	anything on another Mac		
+apple	AXImage	app:com.apple.ScreenContinuity	iPhone Mirroring	anything on the iPhone		
+nopage	AXLink	-	Ayşe Yılmaz	WhatsApp Web chat	WhatsApp - Google Chrome	
+nopage	AXLink	-	Ayşe Yılmaz	LinkedIn message	Messaging | LinkedIn - Google Chrome	
+nopage	AXLink	-	Overview	bank	Hesaplarım - Google Chrome	
+nopage	AXLink	-	Transactions	bank	Home | Monzo - Google Chrome	
+nopage	AXLink	-	general	Slack channel	general (Channel) - Acme - Slack - Google Chrome	
+nopage	AXLink	-	Ayşe Yılmaz	Instagram DM	Inbox • Direct - Google Chrome	
+nopage	AXLink	-	Ayşe Yılmaz	X DM	Ayşe Yılmaz (@ayse) - Google Chrome	
+nopage	AXLink	-	Bob	Facebook	(3) Facebook - Google Chrome	
+nopage	AXLink	-	Withdrawals	exchange	Kraken - Google Chrome	

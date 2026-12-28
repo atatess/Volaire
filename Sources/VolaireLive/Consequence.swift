@@ -45,6 +45,10 @@ public struct Target: Equatable, Sendable {
     /// For a menu item: the menus it is in, and the keys that do the same.
     public var menus: [String] = []
     public var shortcut: Chord?
+    /// Where a link leads, when the app says so. It is only looked at here, and never passed on.
+    public var link: URL?
+    /// One of the tabs on a page. Browsers give them the role of a radio button.
+    public var tab = false
     /// The text beside a field that has no name of its own, such as “Save As:”.
     public var caption = ""
     /// Whether a check box or a switch is on.
@@ -76,6 +80,7 @@ public struct Target: Equatable, Sendable {
         copy.settings = false
         copy.suggested = false
         copy.caption = ""
+        copy.link = nil
         copy.window = window.filter { !$0.isNumber && !"()[]•●*".contains($0) }.trimmingCharacters(in: .whitespaces)
         return copy
     }
@@ -130,10 +135,37 @@ enum Consequence {
             } else if Places.isMessenger(target.bundle) || Places.isMailApp(target) {
                 .confirm("Give “\(short(Hands.split(name).thing))” to \(place(target))? It can be sent.", .upload)
             } else { .go }
-        case .hover, .scroll, .look, .gather, .wait, .note, .say, .ask, .done: .go
+        case .hover, .scroll, .look, .gather, .wait, .draw, .clear, .note, .say, .ask, .done: .go
         }
         if verdict == .go, final, let question = question(step, target, landing) { return .confirm(question, marked(step, target)) }
         return verdict
+    }
+
+    // MARK: Before the sentence ends
+
+    /// Whether a click may happen while the user is still saying what they want, and `judge` has nothing against it.
+    /// It has to be known that it only shows something else, that nobody but the user notices, and that it is easy to go back.
+    /// Whatever is not known to be like that waits for the whole request.
+    static func isHarmless(_ step: Step, on target: Target) -> Bool {
+        guard case let .click(_, .left, 1, label, held) = step, held.isEmpty, !target.unread, !target.secure, !target.sheet, !target.suggested, !target.names.isEmpty else { return false }
+        if !Places.isQuiet(target) || Places.callsPeople(target) || Places.isSystemPrompt(target) || Places.keepsSecrets(target.bundle) || Places.takesCommands(target.bundle) { return false }
+        let isLink = target.role == "AXLink", isRow = Places.listsItsOwn(target)
+        if isLink, let link = target.link {
+            // Whatever it is called there, the model has to mean the same thing.
+            let isMeant = label.isEmpty || target.names.contains { Wording.fold($0).contains(Wording.fold(label)) } || Wording.isCalm(label, title: true)
+            if isMeant, Address.isItem(link) || target.names.allSatisfy(Wording.turnsPage) && Address.turnsPage(link) { return true }
+        }
+        // “new” alone is a list as a link, and makes something as a button. A row, and a link with many words, have the title of what is there.
+        guard (target.names + [label]).allSatisfy({ isLink && Wording.isNewest($0) || Wording.isCalm($0, title: isRow || isLink && Wording.words($0).count > 6) }) else { return false }
+        switch target.role {
+        // Many a link does something as soon as it is followed, and then its address often says so when its name does not.
+        case "AXLink": return target.link.map(Address.onlyShows) ?? false
+        case "AXTab", "AXDisclosureTriangle": return true
+        case "AXRadioButton": return target.tab
+        // A button can do anything, so it has to say that it only leads somewhere.
+        case "AXButton", "AXMenuButton", "AXPopUpButton": return target.names.contains(where: Wording.leadsAround)
+        default: return isRow
+        }
     }
 
     // MARK: Pointer
@@ -442,7 +474,7 @@ enum Consequence {
         case .type(let text): return "Type “\(short(text))” in \(place(target))?"
         case .drag: return "Drag “\(short(target.names.first ?? "this"))” to \(landing?.names.first.map { "“\(short($0, 60))”" } ?? "there")?"
         case .open(let name): return "Open \(short(name, 300))?"
-        case .hover, .scroll, .look, .gather, .wait, .note, .say, .ask, .done: return nil
+        case .hover, .scroll, .look, .gather, .wait, .draw, .clear, .note, .say, .ask, .done: return nil
         }
     }
 

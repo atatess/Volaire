@@ -36,6 +36,57 @@ public final class Frame: @unchecked Sendable {
         return body(UnsafeRawPointer(base), CVPixelBufferGetBytesPerRow(buffer))
     }
 
+    /// Counts the edges of letters, lines and pictures in squares of 16 points. A look at some of the pixels is enough.
+    func detail(scale: Double) -> Detail {
+        let side = max(4, Int((Detail.side * scale).rounded())), columns = (width + side - 1) / side, rows = (height + side - 1) / side
+        let step = max(2, Int(2 * scale))
+        let values = read { base, stride -> [Float]? in
+            var values = [Float](repeating: 0, count: columns * rows)
+            for y in Swift.stride(from: 0, to: height - step, by: step) {
+                let line = (base + y * stride).assumingMemoryBound(to: UInt8.self), below = (base + (y + step) * stride).assumingMemoryBound(to: UInt8.self)
+                let row = y / side * columns
+                for x in Swift.stride(from: 0, to: width - step, by: step) {
+                    // Green carries most of the brightness.
+                    let here = Int(line[x * 4 + 1])
+                    if abs(here - Int(line[(x + step) * 4 + 1])) > 20 || abs(here - Int(below[x * 4 + 1])) > 20 { values[row + x / side] += 1 }
+                }
+            }
+            return values
+        } ?? [Float](repeating: 0, count: columns * rows)
+        let all = Float((side / step) * (side / step))
+        return Detail(columns: columns, rows: rows, values.map { min(1, $0 / all) })
+    }
+
+    /// How bright a part of the picture is, in pixels: 0 is black, 1 is white. Nil outside the picture.
+    func brightness(in area: CGRect) -> Double? {
+        let part = area.integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        guard !part.isNull, part.width >= 1, part.height >= 1 else { return nil }
+        let step = max(1, Int(min(part.width, part.height) / 24))
+        return read { base, stride in
+            var sum = 0, count = 0
+            for y in Swift.stride(from: Int(part.minY), to: Int(part.maxY), by: step) {
+                let line = (base + y * stride).assumingMemoryBound(to: UInt8.self)
+                for x in Swift.stride(from: Int(part.minX), to: Int(part.maxX), by: step) {
+                    sum += Int(line[x * 4]) * 7 + Int(line[x * 4 + 1]) * 72 + Int(line[x * 4 + 2]) * 21
+                    count += 1
+                }
+            }
+            return Double(sum) / Double(count) / 25_500
+        }
+    }
+
+    /// The brightness of 32 by 32 pixels, spread over an area.
+    func sample(in area: CGRect) -> [UInt8]? {
+        let area = area.intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        guard !area.isNull, area.width >= 32, area.height >= 32 else { return nil }
+        return read { base, stride in
+            (0..<32).flatMap { row in
+                let line = (base + Int(area.minY + (Double(row) + 0.5) * area.height / 32) * stride).assumingMemoryBound(to: UInt8.self)
+                return (0..<32).map { line[Int(area.minX + (Double($0) + 0.5) * area.width / 32) * 4 + 1] }
+            }
+        }
+    }
+
     /// Where two pictures differ, in squares of 64 pixels.
     struct Change: Equatable {
         struct Tile: Equatable {

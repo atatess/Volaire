@@ -35,6 +35,10 @@ final class Desktop: NSObject, NSWindowDelegate {
     private(set) var summons = 0
     /// Whether the panel has the keyboard.
     private(set) var writing = false
+    /// Volaire's pointer is somewhere on the screen.
+    private(set) var pointerIsAway = false
+    /// The user has stopped it a moment ago. That deserves an answer even while the microphone is on.
+    private(set) var justStopped = false
     let studio: Studio
     /// Works without ChatGPT, on this Mac only.
     let session: DesktopSession
@@ -42,20 +46,37 @@ final class Desktop: NSObject, NSWindowDelegate {
     let live: LiveSession
     let voice: Voice
     let keys: HotKeys
+    /// What was asked lately and what came of it, on this Mac only. Only the real app has one.
+    @ObservationIgnored let diary: Diary?
+    private(set) var keepsRequests: Bool
     @ObservationIgnored private let place: PanelPlace
+    @ObservationIgnored private let presence: Presence
     @ObservationIgnored private var panel: QuickPanel?
+    /// Hides the pill soon, because nobody needs it now.
+    @ObservationIgnored private var tucking: Task<Void, Never>?
     @ObservationIgnored private var workspace: NSWindow?
 
-    init(studio: Studio = Studio(), keys: HotKeys = HotKeys(), voice: Voice = Voice(), mind: Mind? = nil) {
+    init(studio: Studio = Studio(), keys: HotKeys = HotKeys(), voice: Voice = Voice(), mind: Mind? = nil, diary: Diary? = nil) {
         self.studio = studio
+        (self.diary, keepsRequests) = (diary, diary?.isOn == true)
         self.keys = keys
         self.voice = voice
         session = DesktopSession(studio: studio)
-        let place = PanelPlace(), door = PanelDoor()
+        let place = PanelPlace(), door = PanelDoor(), stage = Stage()
         self.place = place
         self.door = door
-        live = LiveSession(studio: studio, world: PanelDesk(place: place) { door.panel?.ignoresMouseEvents = $0 }, place: place, mind: mind)
+        live = LiveSession(studio: studio, world: PanelDesk(place: place, stage: stage) { door.letThrough($0) }, place: place, mind: mind)
+        presence = Presence(live: live, stage: stage, place: place)
         super.init()
+        door.bubble = presence.bubble
+        presence.pill = { [weak self] in self?.panel.flatMap { $0.isVisible ? Bubble.flipped($0.frame) : nil } }
+        presence.field = { [weak self] in self?.panel?.field(at: $0) }
+        presence.away = { [weak self] in self?.pointerIsAway = $0 }
+        presence.yesKey = { [weak self] in self?.keys.label(.allow) }
+        presence.bubble.decide = { [weak self] in self?.decide($0, id: $1) }
+        presence.bubble.reply = { [weak self] in self?.summon() }
+        // It comes out of the sign in the pill.
+        stage.home = { [weak self] in self?.panel.flatMap { $0.isVisible ? Bubble.flipped($0.frame) : nil }.map { CGPoint(x: $0.minX + 10, y: $0.minY + 8) } }
         live.confirming = { [weak self] on in
             guard let self else { return }
             keys.enableAllow(on)
@@ -77,8 +98,14 @@ final class Desktop: NSObject, NSWindowDelegate {
             guard let self, sure || !voice.hasCompany else { return }
             panel?.giveBackKeys()
         }
-        live.changed = { [weak self] in self?.worked($0) }
+        live.changed = { [weak self] in
+            self?.presence.worked($0)
+            self?.worked($0)
+        }
+        live.diary = diary
+        voice.wentOff = { [diary] in diary?.remark($0) }
         voice.heard = { [weak self] in self?.hear($0) }
+        voice.meant = { [weak self] in self?.live.meant() }
         voice.left = { [weak self] in self?.keep($0) }
         voice.expect = { [weak self] in self?.live.expectWords() }
         voice.judge = { [weak self] in self?.live.isAimed($0, sound: $1, before: $2) ?? Task { nil } }
@@ -87,6 +114,7 @@ final class Desktop: NSObject, NSWindowDelegate {
             self?.voice.drop()
             self?.voice.close()
             self?.live.signedOut()
+            self?.presence.forget()
         }
         studio.failedToResume = { [weak self] in self?.hush() }
     }
@@ -95,7 +123,15 @@ final class Desktop: NSObject, NSWindowDelegate {
     private func hush() { if !usesLive { voice.close() } }
 
     /// Lets the live session reach a panel that is made later.
-    @MainActor private final class PanelDoor { weak var panel: QuickPanel? }
+    @MainActor private final class PanelDoor {
+        weak var panel: QuickPanel?
+        weak var bubble: Bubble?
+
+        func letThrough(_ on: Bool) {
+            panel?.ignoresMouseEvents = on
+            bubble?.letThrough(on)
+        }
+    }
     @ObservationIgnored private let door: PanelDoor
 
     var usesLive: Bool { studio.signedIn || studio.resuming || live.running }
@@ -122,6 +158,13 @@ final class Desktop: NSObject, NSWindowDelegate {
             object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.registerKeys() }
         }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.panel?.isVisible == true { self.panel?.place() }
+                self.presence.rearrange()
+            }
+        }
         studio.resume {
             let turns = Int((PlanConnection.longestSettle + 3) * 20)
             for _ in 0..<turns where older.contains(where: { !$0.isTerminated }) { try? await Task.sleep(for: .milliseconds(50)) }
@@ -133,6 +176,9 @@ final class Desktop: NSObject, NSWindowDelegate {
         summon(listening: false)
 #endif
         voice.warm()
+        diary?.tidy()
+        // It can stay open for weeks.
+        Task { [weak self] in while (try? await Task.sleep(for: .seconds(6 * 3600))) != nil, let self { diary?.tidy() } }
 #if TRIAL
         Trial.start(self)
 #endif
@@ -186,6 +232,7 @@ final class Desktop: NSObject, NSWindowDelegate {
         if usesLive {
             let text = goal
             goal = ""
+            presence.isTyped = true
             // The app underneath gets the keyboard back before anything is typed into it.
             panel?.giveBackKeys()
             live.submit(text)
@@ -199,23 +246,33 @@ final class Desktop: NSObject, NSWindowDelegate {
     // MARK: Voice
 
     private func hear(_ heard: Heard) {
-        if heard == .began { refreshAccess() }
+        if heard == .began {
+            refreshAccess()
+            presence.isTyped = false
+        }
         guard usesLive, canWork else {
             // What cannot run now waits in the field.
             if case .ended(let words) = heard { keep(words.text) }
             return
         }
-        live.hear(heard, began: voice.began)
+        live.hear(heard, began: voice.began, isMeant: voice.isMeant)
     }
 
     /// Leaves words in the field, so the user can send them or go on writing.
     private func keep(_ words: String) { goal = goal.isEmpty ? words : goal + " " + words }
 
     private func worked(_ on: Bool) {
+        justStopped = !on && live.phase == .stopped
         if on { return voice.stay() }
+        if justStopped {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2.5))
+                self?.justStopped = false
+            }
+        }
         // The rest of a sentence must not start again what has just ended. Words said into a question may be its answer.
         if live.phase != .finished, live.phase != .asking { voice.drop() }
-        voice.workEnded(asking: live.phase == .asking, led: live.meter.actions > 0)
+        voice.workEnded(asking: live.phase == .asking, led: live.cameToSomething)
         hush()
     }
 
@@ -256,6 +313,60 @@ final class Desktop: NSObject, NSWindowDelegate {
 
     var panelVisible: Bool { panel?.isVisible == true }
 
+    /// Something has to be done before Volaire can work or listen.
+    var needsSomething: Bool {
+        if !trusted || !screenAllowed || !keys.ready(.stop) || studio.signInIssue != nil { return true }
+        return switch voice.state {
+        case .loading, .failed: true
+        case .off, .opening, .on: voice.doubt != nil
+        }
+    }
+    /// Nobody writes, so one line is enough.
+    var isLine: Bool { usesLive && !writing && !needsSomething }
+
+    func keepRequests(_ on: Bool) {
+        keepsRequests = on
+        diary?.turn(on: on)
+    }
+
+    func showRequests() {
+        guard let diary else { return }
+        diary.tidy()
+        diary.settle()
+        let hasFile = FileManager.default.fileExists(atPath: diary.file.path)
+        NSWorkspace.shared.activateFileViewerSelecting([hasFile ? diary.file : diary.file.deletingLastPathComponent()])
+    }
+
+    /// Not while a question waits, because the answer would take its place.
+    var hasLastAnswer: Bool { presence.bubble.last != nil && !live.running && live.phase != .asking }
+    func showLastAnswer() { presence.showLast() }
+
+    /// Hides the pill once nobody writes, nothing runs and the microphone is off. It must be in view as long as one of these is true.
+    private func arrange() {
+        let isNeeded = !usesLive || writing || live.running || voice.isOpen || !trusted || !screenAllowed || !keys.ready(.stop) || !studio.signedIn
+        // Something to read, or a request that came back.
+        let isLong = needsSomething || !goal.isEmpty || live.phase == .failed
+        tucking?.cancel()
+        tucking = nil
+        // Nobody may be listened to without seeing it. A language that has loaded, for one, opens the microphone by itself.
+        if let panel, !panel.isVisible, !workspaceOpen, voice.isOpen || live.running {
+            panel.place()
+            panel.orderFrontRegardless()
+            updatePlace()
+        }
+        guard !isNeeded else { return }
+        tucking = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(isLong ? 12 : 2.5))
+            guard !Task.isCancelled, let self else { return }
+            panel?.orderOut(nil)
+            updatePlace()
+        }
+    }
+
+    private func follow() {
+        withObservationTracking { arrange() } onChange: { [weak self] in Task { @MainActor in self?.follow() } }
+    }
+
     func summon() { summon(listening: true) }
 
     private func summon(listening: Bool) {
@@ -268,7 +379,7 @@ final class Desktop: NSObject, NSWindowDelegate {
         let panel = self.panel ?? makePanel()
         self.panel = panel
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
-        panel.place()
+        if !panel.isVisible || !panel.isHere { panel.place() }
         // The panel takes the keyboard without making Volaire the front app.
         panel.makeKeyAndOrderFront(nil)
         summons += 1
@@ -287,14 +398,17 @@ final class Desktop: NSObject, NSWindowDelegate {
         voice.close()
         live.leave()
         session.leave()
+        presence.leave()
         panel?.orderOut(nil)
+        updatePlace()
         // Hiding returns the keyboard to the app the user came from.
         if NSApp.isActive { NSApp.hide(nil) }
     }
 
     private func makePanel() -> QuickPanel {
         let panel = QuickPanel(content: PanelRoot(desktop: self) { [weak self] size in
-            self?.panel?.fit(size)
+            guard let self else { return }
+            self.panel?.fit(size, line: isLine)
         })
         door.panel = panel
         panel.keys = { [weak self] on in
@@ -309,6 +423,7 @@ final class Desktop: NSObject, NSWindowDelegate {
         panel.escape = { [weak self] in self?.escape() }
         panel.submit = { [weak self] in self?.submit() }
         panel.delegate = self
+        follow()
         return panel
     }
 
@@ -319,7 +434,10 @@ final class Desktop: NSObject, NSWindowDelegate {
                      key: panel.isKeyWindow)
     }
 
-    func windowDidMove(_ notification: Notification) { updatePlace() }
+    func windowDidMove(_ notification: Notification) {
+        if notification.object as? NSWindow === panel { panel?.wasMoved() }
+        updatePlace()
+    }
     func windowDidResize(_ notification: Notification) { updatePlace() }
 
     // MARK: Workspace
@@ -330,7 +448,9 @@ final class Desktop: NSObject, NSWindowDelegate {
             voice.close()
             live.leave()
             session.leave()
+            presence.leave()
             panel?.orderOut(nil)
+            updatePlace()
             workspace = makeWorkspace()
             workspaceOpen = true
         }
@@ -379,6 +499,7 @@ final class Desktop: NSObject, NSWindowDelegate {
         live.leave()
         session.stop()
         studio.stop()
+        diary?.settle()
     }
 }
 
@@ -406,7 +527,9 @@ private struct PanelRoot: View {
 
     var body: some View {
         Group {
-            if desktop.usesLive { LivePanel(desktop: desktop) } else { DesktopPanel(desktop: desktop) }
+            if desktop.usesLive { LivePanel(desktop: desktop) } else {
+                DesktopPanel(desktop: desktop).background(.regularMaterial, in: .rect(cornerRadius: 18, style: .continuous))
+            }
         }
         .background(GeometryReader { area in
             Color.clear
@@ -414,8 +537,7 @@ private struct PanelRoot: View {
                 .onChange(of: area.size) { _, size in resized(size) }
         })
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(.regularMaterial)
-        .tint(.indigo)
+        .tint(Color(nsColor: Look.ink))
         // macOS asks its last question about the screen at the first picture. Better now than during a task.
         .onChange(of: desktop.studio.signedIn) { _, on in if on { desktop.live.prepare() } }
     }
@@ -428,8 +550,9 @@ private final class PanelContent<Content: View>: NSHostingView<Content> {
     override var needsPanelToBecomeKey: Bool { (window as? QuickPanel)?.busy?() != true }
 }
 
-/// A floating window that stays in view while Volaire works in other apps.
+/// The pill at the top of the screen. It stays in view while Volaire works in other apps, and only then.
 final class QuickPanel: NSPanel {
+    /// Of the panel without ChatGPT.
     static let width: CGFloat = 600
     var escape: (() -> Void)?
     var submit: (() -> Void)?
@@ -441,14 +564,11 @@ final class QuickPanel: NSPanel {
 
     init(content: some View) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 120),
-                   styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: true)
+                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         title = "Volaire"
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            standardWindowButton(button)?.isHidden = true
-        }
-        level = .floating
+        hasShadow = true
+        // Above the menu bar, where there is room for one line.
+        level = .statusBar
         hidesOnDeactivate = false
         // “Hide Others” in another app must not hide that Volaire works or listens.
         canHide = false
@@ -520,23 +640,85 @@ final class QuickPanel: NSPanel {
         super.sendEvent(event)
     }
 
-    /// Opens on the screen with the pointer. Keeps a position the user chose there.
+    // MARK: Place
+
+    /// The middle of its upper edge, if the user has moved it.
+    private var chosen: NSPoint?
+    private var isPlacing = false
+    private var isLine = false
+    private var home: NSScreen?
+
+    /// The pointer is on the same screen.
+    var isHere: Bool { home.map { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? false }
+
+    /// Opens on the screen with the pointer.
     func place() {
         let pointer = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(pointer, $0.frame, false) }) ?? .main,
-              !placed || !screen.visibleFrame.intersects(frame) else { return }
-        placed = true
-        let area = screen.visibleFrame
-        setFrameTopLeftPoint(NSPoint(x: area.midX - frame.width / 2, y: area.maxY - area.height * 0.18))
+        home = NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? .main
+        if let spot = chosen, home?.frame.contains(spot) != true { chosen = nil }
+        put(frame.size)
     }
-    private var placed = false
+
+    /// Where the field will be, in global points from the top left. Two lines high, because an answer can be longer than one.
+    func field(at point: CGPoint) -> CGRect? {
+        guard let screen = NSScreen.screens.first(where: { Bubble.flipped($0.frame).contains(point) }) else { return nil }
+        let top = chosen.flatMap { screen.frame.contains($0) ? $0 : nil } ?? NSPoint(x: screen.frame.midX, y: Self.top(of: screen, line: false))
+        return Bubble.flipped(NSRect(x: top.x - LivePanel.width / 2, y: top.y - 70, width: LivePanel.width, height: 70)).insetBy(dx: -8, dy: -8)
+    }
+
+    /// Called for every move. Those of its own do not count.
+    func wasMoved() { if !isPlacing { chosen = NSPoint(x: frame.midX, y: frame.maxY) } }
 
     /// Grows downward and stays centered, so the text stays under the user's eyes.
-    func fit(_ size: CGSize) {
-        let (width, height) = (size.width.rounded(.up), size.height.rounded(.up))
-        guard width > 0, height > 0, CGSize(width: width, height: height) != frame.size else { return }
-        var next = NSRect(x: (frame.midX - width / 2).rounded(), y: frame.maxY - height, width: width, height: height)
-        if let area = screen?.visibleFrame, next.minY < area.minY { next.origin.y = min(area.minY, area.maxY - height) }
+    func fit(_ size: CGSize, line: Bool) {
+        let size = CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
+        guard size.width > 0, size.height > 0, size != frame.size || line != isLine else { return }
+        isLine = line
+        put(size)
+    }
+
+    private func put(_ size: CGSize) {
+        guard let screen = home ?? screen ?? .main else { return }
+        let top = chosen ?? NSPoint(x: screen.frame.midX, y: Self.top(of: screen, line: isLine))
+        var next = NSRect(x: (top.x - size.width / 2).rounded(), y: top.y - size.height, width: size.width, height: size.height)
+        next.origin.x = max(screen.frame.minX, min(next.minX, screen.frame.maxX - size.width))
+        next.origin.y = max(screen.visibleFrame.minY, next.minY)
+        if chosen == nil, isLine, next.maxY > screen.visibleFrame.maxY {
+            next.origin.x = Self.clear(next, of: Self.others(above: level.rawValue), in: screen.frame)
+        }
+        isPlacing = true
         setFrame(next, display: true)
+        isPlacing = false
+        invalidateShadow()
+    }
+
+    /// Other apps keep a timer or a player in the middle of the menu bar. Beside it both can be seen.
+    static func clear(_ frame: NSRect, of others: [NSRect], in screen: NSRect) -> CGFloat {
+        func other(at x: CGFloat) -> NSRect? { others.first { $0.insetBy(dx: -4, dy: 0).intersects(NSRect(x: x, y: frame.minY, width: frame.width, height: frame.height)) } }
+        guard let first = other(at: frame.minX) else { return frame.minX }
+        // It starts right beside it and grows away from it, so it stays in place while its words change. There can be several in a row.
+        var right = first.maxX + 8, left = first.minX - 8 - frame.width
+        for _ in others { if let next = other(at: right) { right = next.maxX + 8 } }
+        for _ in others { if let next = other(at: left) { left = next.minX - 8 - frame.width } }
+        return right + frame.width <= screen.midX + screen.width / 4 || left < screen.minX ? right : left
+    }
+
+    /// Small windows of other apps that would be on top.
+    private static func others(above level: Int) -> [NSRect] {
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.compactMap { window in
+            guard let layer = window[kCGWindowLayer as String] as? Int, layer >= level, (window[kCGWindowOwnerPID as String] as? Int32) != getpid(),
+                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+                  let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
+                  bounds.height < 80, bounds.width < 700 else { return nil }
+            return Bubble.flipped(bounds)
+        }
+    }
+
+    /// The middle of a wide menu bar is empty, so one line fits there and covers nothing. Everything else is right below it.
+    static func top(of screen: NSScreen, line: Bool) -> CGFloat {
+        let bar = screen.frame.maxY - screen.visibleFrame.maxY
+        if line, screen.frame.width >= 2200, screen.safeAreaInsets.top == 0, bar >= LivePanel.lineHeight { return screen.frame.maxY - ((bar - LivePanel.lineHeight) / 2).rounded(.down) }
+        return screen.visibleFrame.maxY - 6
     }
 }

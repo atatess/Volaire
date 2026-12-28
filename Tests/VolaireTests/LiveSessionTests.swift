@@ -7,6 +7,18 @@ import os
 @testable import Volaire
 @testable import VolaireLive
 
+/// For stand-ins that need none of it. The app itself has no defaults, so nothing that is new gets lost on its way to the real Mac.
+extension World {
+    func draw(_ sketch: Sketch) async {}
+    func clear() async {}
+    func giveBack() {}
+    var drawings: Int { get async { 0 } }
+    func room(for size: CGSize, near anchor: CGPoint, in bounds: CGRect, avoiding: [CGRect]) async -> CGRect? { nil }
+    func brightness(in area: CGRect) async -> Double? { nil }
+    func application(_ name: String) async -> URL? { nil }
+    var openable: [String: String]? { nil }
+}
+
 /// A still, blank screen that records what was done to it.
 final class StillWorld: World, @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(uncheckedState: (steps: [Step](), closes: 0, target: Target(app: "Fixture", role: "AXButton", names: ["Open"])))
@@ -45,6 +57,9 @@ final class StillWorld: World, @unchecked Sendable {
     let frontPID: pid_t = 1
     func hasWindow(_ pid: pid_t) -> Bool { true }
     let frontWindow: CGRect? = nil
+    /// How bright the screen is where a bubble would be.
+    nonisolated(unsafe) var bright: Double?
+    func brightness(in area: CGRect) async -> Double? { bright }
     func reading() async throws -> Reading? { nil }
     func target(at point: CGPoint) async -> Target { state.withLockUnchecked { $0.target } }
     func raise(at point: CGPoint) async -> Bool { false }
@@ -268,13 +283,13 @@ private func mind(_ replies: [String: String], slow: Duration = .zero) -> Mind {
     @Test func aSecondClickDoesNotAnswerTheNextQuestion() async throws {
         let world = StillWorld()
         world.point(at: Target(app: "Mail", bundle: "com.apple.mail", role: "AXButton", names: ["Send"]))
-        let live = try await session(mind(["send both": "click 10,10 Send\nclick 60,60 Send"]), world: world, reading: 1)
+        let live = try await session(mind(["send both": "click 10,10 Send\nclick 60,60 Send"]), world: world, reading: 3)
         live.submit("send both")
         try await until { if case .confirming = live.phase { true } else { false } }
         guard case .confirming(_, let first, _) = live.phase else { return }
         live.decide(true, id: first)
         #expect(live.phase == .confirming("Press “Send” in Mail?", id: first, hand: false), "Nobody can have read it yet")
-        try await Task.sleep(for: .milliseconds(1020))
+        try await Task.sleep(for: .milliseconds(3020))
         live.decide(true, id: first)
         #expect(live.phase == .working)
         try await until { if case .confirming = live.phase { true } else { false } }
@@ -336,8 +351,8 @@ private func mind(_ replies: [String: String], slow: Duration = .zero) -> Mind {
         live.prepare()
         try await Task.sleep(for: .milliseconds(50))
         live.leave()
-        try await Task.sleep(for: .milliseconds(1700))
-        #expect(world.history.last == "close")
+        // It opens first, and nothing may be left open after that.
+        try await until { world.history.last == "close" }
     }
 
     @Test func thePanelsPlaceIsKnownOffTheMainThread() async {
@@ -358,6 +373,11 @@ private func mind(_ replies: [String: String], slow: Duration = .zero) -> Mind {
         _ = try? await desk.perform(.look(Spot(0, 0), width: 1, height: 1), at: [CGPoint(x: 100, y: 20)])
         #expect(seen.withLock { $0 } == [false, true])
         #expect(!place.clear)
+    }
+
+    /// Without it, naming an app would still wait for the model, and nothing would say so.
+    @Test func thePanelKnowsWhatOpensByName() {
+        #expect(PanelDesk(place: PanelPlace()) { _ in }.openable?["safari"] == "Safari")
     }
 
     /// Words given while the last answer is on its way.
@@ -383,5 +403,24 @@ private func mind(_ replies: [String: String], slow: Duration = .zero) -> Mind {
         try await until { sent.withLock { $0.contains { $0.contains("and also the second") } } }
         try await until { !live.running }
         #expect(live.phase == .finished)
+    }
+
+    /// A code from a message is an answer like any other, but not one to keep.
+    @Test func aCodeGivenAsAnAnswerIsNotKept() async throws {
+        let live = try await session(mind(["fill in the form": "ask What is the login code you got by SMS?", "AB 5532": "done Filled in."]))
+        let name = "code-\(UUID().uuidString)", folder = URL.temporaryDirectory.appending(path: name)
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let diary = Diary(folder: folder, defaults: UserDefaults(suiteName: name)!, version: "1")
+        live.diary = diary
+        live.submit("fill in the form")
+        try await until { live.phase == .asking }
+        live.submit("AB 5532")
+        try await until { live.phase == .finished }
+        diary.settle()
+        let text = try String(contentsOf: diary.file, encoding: .utf8)
+        #expect(!text.contains("5532") && text.contains("fill in the form") && text.contains("not kept"))
     }
 }

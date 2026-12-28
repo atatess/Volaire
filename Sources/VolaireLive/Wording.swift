@@ -13,8 +13,24 @@ enum Wording {
     static func plain(_ label: String) -> String { words(label).joined(separator: " ") }
 
     static func words(_ name: String) -> [String] {
-        fold(name).split { !($0.isLetter || $0.isNumber || $0 == "'" || $0 == "&") }.map(String.init).filter { !filler.contains($0) }
+        fold(name).split { !($0.isLetter || $0.isNumber || $0 == "'" || $0 == "&") }.map { polite[String($0)] ?? String($0) }.filter { !filler.contains($0) }
     }
+
+    /// “Silin” and “Siliniz” say the same as “Sil”.
+    private static let polite: [String: String] = {
+        let verbs = """
+            sil gönder onayla al yap ver kaldır paylaş ara öde başlat yükle çık ayrıl kapat tamamla ekle bitir engelle çalıştır yayınla yayımla imzala boşalt bağışla yolla temizle sıfırla değiştir dondur katıl vazgeç
+            kirala çıkar kur başvur sonlandır ol yaz indir kaydet iste seç kullan sat çek devret ertele bırak
+            """.split(whereSeparator: \.isWhitespace).map { fold(String($0)) }
+        var forms = ["edin": "et", "ediniz": "et", "reddedin": "reddet", "reddediniz": "reddet"]
+        for verb in verbs {
+            let y = verb.last.map { "aeiou".contains($0) } == true ? "y" : ""
+            for ending in ["in", "un", "iniz", "unuz"] { forms[verb + y + ending] = verb }
+        }
+        // “Satın al” buys, and has nothing to do with “sat”.
+        forms["satin"] = nil
+        return forms
+    }()
 
     /// Whether pressing something with this name can reach other people, move money, give access or destroy work.
     /// A target without a role stands for a name the model gave.
@@ -141,7 +157,7 @@ enum Wording {
     private static let paying = list("""
         pay payment buy purchase order checkout subscribe subscription donate rent tip withdraw sell trade swap bid charge refund transfer upgrade renew booking book reserve reservation membership trial plan funds money ride
         öde ödeme ödemeyi satın sipariş siparişi havale eft transfer bağışla bağış kirala kiralamayı teklif abone abonelik aboneliği aboneliğimi rezervasyon rezervasyonu üyeliği iade alışverişi satışı para
-        bezahlen zahlen kaufen bestellen überweisen abonnieren spenden buchen reservieren mieten beauftragen kündigen pagar comprar suscribirse transferir alquilar
+        bezahlen zahlen kaufen kauf bestellen überweisen abonnieren spenden buchen reservieren mieten beauftragen kündigen pagar comprar suscribirse transferir alquilar
         payer acheter commander commande s'abonner louer paga acquista compra ordina finalizar betalen kopen оплатить купить заказать перевести
         """, "top up|request uber|confirm uber|hemen al|şimdi al", ["支払", "購入", "注文", "购买", "支付", "付款", "購買", "구매", "결제", "شراء", "دفع"])
     private static let admitting = list("""
@@ -230,6 +246,75 @@ enum Wording {
         sí|continuar|permitir|no permitir|aceptar|rechazar|reemplazar|oui|non|continuer|autoriser|refuser|accepter|remplacer|sì|continua|consenti|accetta|rifiuta|sostituisci
         """)
 
+    /// Nothing in the name says that pressing it does more than show something. Many a harmless name fails this, and that only costs a moment.
+    /// In a `title`, only the clearest words count.
+    static func isCalm(_ name: String, title: Bool = false) -> Bool {
+        let content = words(name), text = fold(name)
+        // The list, not the command.
+        if content.filter({ Int($0) == nil }) == ["pull", "requests"] { return true }
+        // A number to call, or a time to choose.
+        if name.filter(\.isNumber).count >= 7 && !name.contains(where: \.isLetter) || text.contains(#/^\d{1,2}[:.]\d\d( ?[ap]\.?m\.?)?$/#) { return false }
+        if !title, content.contains(where: { active.contains($0) || active.contains(Self.stem($0)) }) { return false }
+        if content.contains(where: { verbs.contains($0) || fronts.contains($0) || alone.contains($0) || overwrites.contains($0) }) || fragments.contains(where: name.contains) { return false }
+        // “Sign in” and “Opt out”, but not “Weather in Izmir”.
+        if let last = content.last, ["in", "out"].contains(last) || zip(content, content.dropFirst()).contains(where: { ["check", "opt", "clock"].contains($0) && ["in", "out"].contains($1) }) { return false }
+        if runs(name) || isTrash(name) || answers(name) || unsubscribes(name) || social.contains(text) || replies.contains(text) || passing(plain(name)) != nil { return false }
+        return [paying, erasing, installing, running, publishing, sending, calling, answering, submitting].allSatisfy { list in
+            Set(content).isDisjoint(with: list.words) && !list.phrases.contains { (" " + content.joined(separator: " ") + " ").contains($0) || name.contains($0) }
+        }
+    }
+    /// “Next page”, “Sonraki” or “3”, below a list.
+    static func turnsPage(_ name: String) -> Bool {
+        let content = words(name)
+        return !content.isEmpty && content.count < 5 && content.allSatisfy { pages.contains($0) || Int($0) != nil }
+    }
+    private static let pages = Set("page next previous prev older newer more posts results go to go sonraki önceki sayfa daha eski yeni ileri geri weiter zurück seite nächste vorherige siguiente anterior página suivant précédent".split(separator: " ").map { fold(String($0)) })
+    static func isNewest(_ name: String) -> Bool { ["new", "newest", "what's new", "news", "latest", "yeni", "yeniler", "en yeni", "en yeniler", "neu", "neues", "nuevo", "nouveau"].contains(fold(name)) }
+    /// “Katılmak” and “katılıyorum” without what stands behind the verb.
+    private static func stem(_ word: String) -> String {
+        for ending in ["iyorum", "uyorum", "mek", "mak"] where word.hasSuffix(ending) && word.count > ending.count + 2 { return String(word.dropLast(ending.count)) }
+        return word
+    }
+    /// What else a control can do at once, with things that `isSerious` need not ask about.
+    private static let active = Set("""
+        log logout signout signin signup save add new create start begin play record download upload import export sync connect disconnect join like unlike dislike love react star unstar pin unpin
+        mute unmute archive unarchive snooze mark move copy duplicate rename edit undo redo enable activate turn switch toggle set apply generate regenerate ask retry refresh reload restart reboot sleep eject
+        lock unlock claim redeem vote rate report flag hide dismiss close quit exit allow deny accept agree continue confirm yes no ok okay next submit done finish complete skip test launch print share invite
+        logout.php unsubscribe subscribe checkout basket cart bag wishlist watchlist follow unfollow
+        çıkış çık giriş kaydet ekle yeni oluştur başlat başla oynat çal kaydı indir yükle bağlan katıl beğen sabitle arşivle taşı kopyala adlandır düzenle geri uygula üret sor yenile kilitle bildir gizle kapat
+        devam onayla evet hayır tamam sepete sepet favorilere paylaş davet takip
+        abmelden anmelden ausloggen speichern hinzufügen neu erstellen starten abspielen herunterladen hochladen verbinden beitreten gefällt archivieren verschieben kopieren umbenennen bearbeiten anwenden weiter warenkorb
+        salir guardar añadir nuevo crear iniciar descargar déconnexion connexion enregistrer ajouter nouveau créer télécharger esci salva aggiungi nuovo crea scarica
+        me i i'm can't upvote downvote unvote favorite unfavorite un-favorite assign unassign reassign resolve reopen escalate take thank rollback unapprove spam stick retract drop truncate build rebuild abort replay keep suspend ban kick
+        impersonate expire force rotate roll promote demote scale pause resume trigger redeliver reprocess reindex purge flush make rsvp attend going notify reschedule reorder return received helpful offer nudge remind reminder mention
+        completed watch punch lodge interested request email fax verify click access give stop change clean pay bid skip cast tap press fix
+        tekrarla tekrar bırak haber ver çıkar beğendim faydalı değerlendir kazan kullan mesaj yaz numarasını telefonunu dondur çek pasife al iptal değiştir randevu vazgeç ertele sonlandır oy oyla katılıyorum işaretle okundu hatırlat
+        üstlen bana listeme devret talep talebi iste şikayet itiraz feragat etkinleştir aktifleştir pasifleştir devre kes durdur iade cayma yap seç tamamla bitir aldım gir tıkla et ol ediyorum reddediyorum yayından teslim
+        absagen zusagen verschieben zurückziehen merkliste merken beobachten senden zahlung pausieren kennzeichnen markieren hochschieben abbestellen austragen entfernen zuweisen übernehmen erinnern benachrichtigen teilnehmen abstimmen
+        melden widerrufen widersprechen beantragen sperren freischalten zurückgeben abschließen beenden tauschen einlösen verlängern bewerben stoppen ändern wechseln
+        cerrar cancelar anular darse dar baja quitar vaciar desactivar activar gusta votar asistiré unirse solicitar marcar asignarme aprobar bloquear denunciar reservar pedir renovar llamar compartir cambiar
+        déconnecter annuler désabonner désinscrire résilier retirer désactiver activer j'aime voter participer rejoindre demander marquer m'attribuer attribuer approuver bloquer signaler réserver postuler relancer appeler partager renouveler modifier
+        """.split(whereSeparator: \.isWhitespace).map { fold(String($0)) })
+
+    /// The name of a button that only shows another part of the same thing, such as “All notebooks”, “Show more” or “Open sidebar”.
+    static func leadsAround(_ name: String) -> Bool {
+        let content = words(name)
+        // “Open” alone can open a gate.
+        return content.count <= 4 && content.allSatisfy { ways.contains($0) || rooms.contains($0) } && !content.allSatisfy(bare.contains)
+    }
+    private static let bare = Set("open show view see find search aç göster gör ara bul öffnen anzeigen suchen ver voir abrir ouvrir".split(separator: " ").map { fold(String($0)) })
+    private static let ways = Set("""
+        all show view see more less expand collapse open home menu main navigation sidebar side bar panel tab details overview browse explore discover search find
+        tüm tümü tümünü hepsini göster gör daha fazla genişlet daralt aç ana menü sayfa kenar çubuğu ayrıntılar genel bakış gözat keşfet ara
+        alle anzeigen mehr weniger menü seitenleiste startseite übersicht entdecken suchen ver todo todos más menú inicio voir tout plus accueil mostra tutto altro
+        """.split(whereSeparator: \.isWhitespace).map { fold(String($0)) })
+    private static let rooms = Set("""
+        library project projects chat chats conversation conversations file files folder folders notebook notebooks note notes recent recents history settings preferences profile downloads favorites favourites starred bookmarks
+        document documents reports dashboard gems spaces collections albums photos videos images news maps tasks activity notifications help about today yesterday week month year day channels playlists artists songs episodes shows podcasts movies
+        kitaplık projeler sohbetler dosyalar klasörler defterler notlar son sonlar geçmiş ayarlar profil indirilenler favoriler belgeler raporlar koleksiyonlar albümler fotoğraflar videolar görseller haberler görevler bildirimler yardım bugün dün hafta ay yıl
+        bibliothek projekte dateien ordner notizen verlauf einstellungen favoriten dokumente heute gestern woche monat jahr biblioteca proyectos archivos bibliothèque projets fichiers
+        """.split(whereSeparator: \.isWhitespace).map { fold(String($0)) })
+
     /// A file whose name says that opening it runs it.
     static func runs(_ name: String) -> Bool {
         let ending = (fold(name) as NSString).pathExtension
@@ -317,6 +402,7 @@ enum Wording {
         envoyer supprimer payer acheter publier confirmer valider effacer s'abonner
         invia elimina cancella paga acquista compra pubblica conferma
         excluir apagar finalizar assinar verzenden versturen verwijderen betalen kopen plaatsen bevestigen
+        stornieren einreichen donar résilier
         отправить удалить оплатить купить опубликовать подтвердить заказать перевести
         """.split(whereSeparator: \.isWhitespace).map { fold(String($0)) })
 
@@ -354,7 +440,7 @@ enum Wording {
     /// These count only as the whole name, and never on a link.
     private static let alone = Set("""
         sign reserve invite merge dispatch vote trust get
-        başvur yükle kur izin permitir autoriser consenti
+        başvur yükle kur izin permitir autoriser consenti reservar réserver
         """.split(whereSeparator: \.isWhitespace).map { fold(String($0)) })
 
     private static let overwrites = Set(["replace", "ersetzen", "reemplazar", "remplacer", "sostituisci", "değiştir"].map(fold))
@@ -380,12 +466,15 @@ enum Wording {
         share with everyone|share screen|post again|post comment|post reply|post answer|accept terms|start debugging
         voice call|video call|audio call|start call|request ride|request uber|complete checkout|upgrade now|renew now|top up|add funds|wire money
         sipariş ver|satın al|ödeme yap|ödemeyi tamamla|çöpe at|çöp sepetine taşı|çöp sepeti'ne taşı|çöpe taşı|kaydetme|abone ol|hesabı kapat|rezervasyon yap|rezervasyonu tamamla
-        siparişi tamamla|alışverişi tamamla|başvuruyu tamamla|havale yap|eft yap|transfer yap|iade et|teklif ver|davet gönder|vazgeç ve sil|kabul et ve
+        siparişi tamamla|alışverişi tamamla|satın almayı tamamla|satın almayı bitir|satın alma işlemini|satın alımı|finish purchase|finish order|finish payment|kauf abschließen|bestellung abschließen|başvuruyu tamamla|havale yap|eft yap|transfer yap|iade et|teklif ver|davet gönder|vazgeç ve sil|kabul et ve
         save permissions|save collaborator permissions|collaborator permissions|save sharing|izinleri kaydet|paylaşımı kaydet
         aboneliği iptal|siparişi iptal|rezervasyonu iptal|üyeliği iptal|izin ver|erişim ver|herkese açık yap|sahibi yap|paylaşımı durdur|gönderiyi zamanla
         hemen al|şimdi al|siparişi ver|ödemeyi yap|para çek|para yatır|transfer et|bağış yap|kiralamayı tamamla|satışı tamamla|aboneliği başlat
         aboneliğimi iptal|siparişimi iptal|rezervasyonumu iptal|üyeliğimi iptal|izni ver|yetki ver|yayına al|yayın başlat|gönderi paylaş|herkesle paylaş
         gruptan çık|arkadaşlıktan çıkar|sohbeti temizle|görüntülü arama|sesli arama|şimdi yükle|davet et|teslim et|fabrika ayarlarına|hesabı dondur
+        teslim aldım|yayından kaldır|randevuyu onayla|randevuyu iptal|randevudan vazgeç|bileti iptal|termin absagen|bewerbung zurückziehen
+        cancelar reserva|cancelar pedido|cancelar cita|cancelar suscripción|anular reserva|anular pedido|darse de baja
+        annuler ma réservation|annuler la réservation|annuler ma commande|annuler la commande|annuler le rendez|annuler mon rendez|annuler l'abonnement
         distribute app|abonelikten çık|abonelikten ayrıl|üyeyi kaldır|hesabı kaldır|kullanıcıyı kaldır|cihazı kaldır|erişimi kaldır|uygulamayı kaldır|geçmişi temizle|verileri temizle|gruptan ayrıl|pull request oluştur
         in den papierkorb|jetzt kaufen|konto schließen|gruppe verlassen|nicht sichern|nicht speichern|no guardar|ne pas enregistrer|passer la commande|non salvare|não salvar
         """)

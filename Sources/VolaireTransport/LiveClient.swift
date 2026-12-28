@@ -47,6 +47,8 @@ public struct LiveRequest: Sendable {
     public var instructions: String
     /// Without one, the model can only answer in words.
     public var tool: LiveTool?
+    /// The model may look something up on the web by itself, without a browser.
+    public var searches: Bool
     public var effort: String?
     public var fast: Bool
     /// The conversation before `fresh`. It is sent only when the open connection cannot continue it.
@@ -56,11 +58,12 @@ public struct LiveRequest: Sendable {
     /// and can run beside the conversation without disturbing it.
     public var chain: Int?
 
-    public init(model: String, instructions: String, tool: LiveTool? = nil, effort: String? = "none", fast: Bool = true,
+    public init(model: String, instructions: String, tool: LiveTool? = nil, searches: Bool = false, effort: String? = "none", fast: Bool = true,
                 history: [LiveItem] = [], fresh: [LiveItem], chain: Int? = nil) {
         self.model = model
         self.instructions = instructions
         self.tool = tool
+        self.searches = searches
         self.effort = effort
         self.fast = fast
         self.history = history
@@ -88,6 +91,10 @@ public enum LiveEvent: Equatable, Sendable {
     case commands(String)
     /// Words for the user. Those marked final end the work.
     case words(String, final: Bool)
+    /// It looks something up on the web.
+    case searching
+    /// What it looked for.
+    case searched(String)
     case finished(LiveUsage)
 }
 
@@ -112,11 +119,12 @@ public actor LiveClient {
         var idle: TimeInterval = 15
         var pong: Duration = .seconds(2)
         var maxReplyBytes = 64 << 10
+        var withoutSearch: TimeInterval = 10 * 60
         var usesSocket = true
     }
 
     /// Optional request fields the plan route may reject. A rejected one is left out from then on.
-    private enum Extra: String, CaseIterable { case service_tier, reasoning }
+    private enum Extra: String, CaseIterable { case service_tier, reasoning, tools }
 
     private struct Turn {
         let id: UUID
@@ -144,10 +152,14 @@ public actor LiveClient {
     private var lines: [Int: Line] = [:]
     private var opened = 0
     private var opening: Task<Void, any Error>?
+    /// Questions on their own come beside the conversation, for example while somebody speaks.
+    private var hasAsides = false
     private var closed = false
     var isClosed: Bool { closed }
     private var overHTTP: Bool
     private var refused: Set<Extra> = []
+    /// The search was left out on a guess, because the server had not said what was wrong. So it gets another chance.
+    private var searchReturns = Date.distantFuture
     /// Two names for the same speed setting. The plan's WebSocket knows only the older one.
     /// https://developers.openai.com/api/docs/guides/fast-mode
     private var tiers = ["priority", "fast"]
@@ -211,18 +223,23 @@ public actor LiveClient {
         guard PlanClient.isToken(token), PlanClient.isModelName(request.model), !request.fresh.isEmpty else {
             throw PlanError.invalidArgument
         }
-        var reconnected = false
+        if searchReturns < Date() { (refused, searchReturns) = (refused.subtracting([.tools]), .distantFuture) }
+        var reconnected = false, retold = false, suspectsSearch = false, isSearchToBlame = false
+        // It stays left out only when that was the cure, and even that can have been chance.
+        defer { if suspectsSearch { if isSearchToBlame { searchReturns = Date() + settings.withoutSearch } else { refused.remove(.tools) } } }
         // Each pass either finishes, removes one refused field, or falls back once.
-        for _ in 0..<(Extra.allCases.count + 4) {
+        for _ in 0..<(Extra.allCases.count + 5) {
             try Task.checkCancellation()
             var spoke = false
+            let continues = request.chain != nil && lines.values.contains { $0.free && $0.tail?.chain == request.chain }
             do {
                 let reply = overHTTP ? try httpTurn(request) : try await socketTurn(request)
                 for try await event in reply {
-                    if case .call = event {} else { spoke = true }
+                    switch event { case .call, .searching, .searched: break; default: spoke = true }
                     sink.yield(event)
                 }
                 try Task.checkCancellation()
+                isSearchToBlame = suspectsSearch
                 return
             } catch {
                 try Task.checkCancellation()
@@ -232,6 +249,17 @@ public actor LiveClient {
                 guard !spoke else { throw failure }
                 if let extra = Self.rejectedExtra(error), !refused.contains(extra) {
                     if extra == .service_tier, tiers.count > 1 { tiers.removeFirst() } else { refused.insert(extra) }
+                    continue
+                }
+                // The server may name what it refuses only in a sentence. It can be the reply that this one was to continue. The next try sends everything.
+                if continues, !retold, Self.isUnexplained(error) {
+                    retold = true
+                    continue
+                }
+                // Without the search everything else can still work.
+                if request.searches, !suspectsSearch, !refused.contains(.tools), Self.isUnexplained(error) {
+                    suspectsSearch = true
+                    refused.insert(.tools)
                     continue
                 }
                 if !overHTTP, error is SocketRefused {
@@ -249,7 +277,12 @@ public actor LiveClient {
 
     private static func rejectedExtra(_ error: any Error) -> Extra? {
         guard case let .rejected(rejection)? = error as? PlanError, let param = rejection.param else { return nil }
-        return Extra.allCases.first { param == $0.rawValue || param.hasPrefix($0.rawValue + ".") }
+        return Extra.allCases.first { param == $0.rawValue || param.hasPrefix($0.rawValue + ".") || param.hasPrefix($0.rawValue + "[") }
+    }
+
+    private static func isUnexplained(_ error: any Error) -> Bool {
+        guard case let .rejected(rejection)? = error as? PlanError else { return false }
+        return rejection.status == 400 && rejection.param == nil && [nil, "invalid_request_error", "invalid_value", "unsupported_value", "unsupported_parameter"].contains(rejection.code)
     }
 
     private static func isStaleConnection(_ error: any Error) -> Bool {
@@ -297,7 +330,7 @@ public actor LiveClient {
         lines[id]?.turn = Turn(id: turn, chain: request.chain, continued: previous != nil, sink: sink,
                                reducer: LiveReducer(maxBytes: settings.maxReplyBytes))
         // Two replies cannot continue the same one, so the conversation has no end until this one is complete.
-        if request.chain != nil { for id in lines.keys { lines[id]?.tail = nil } }
+        if request.chain != nil { for id in lines.keys { lines[id]?.tail = nil } } else { hasAsides = true }
         replenish()
         checkAlive(id, turn)
         do {
@@ -319,10 +352,12 @@ public actor LiveClient {
         replenish()
     }
 
-    /// Keeps one connection ready for the next request.
+    /// Keeps a connection ready for the next request, because opening one takes about a second. With questions on the side
+    /// it is two. Otherwise one of them can hold the only one just when the conversation needs it.
     private func replenish() {
-        guard !closed, !overHTTP, opening == nil, !lines.values.contains(where: \.free) else { return }
-        Task { try? await connect() }
+        let free = lines.values.filter(\.free)
+        guard !closed, !overHTTP, opening == nil, hasAsides ? free.count(where: { $0.tail == nil }) < 2 : free.isEmpty else { return }
+        Task { if (try? await connect()) != nil { replenish() } }
     }
 
     /// Lets go of resting connections the server is about to close or macOS has ended.
@@ -533,10 +568,12 @@ public actor LiveClient {
     private static let namespace = "mac"
 
     private func body(for request: LiveRequest, items: [LiveItem]) -> Body {
-        Body(model: request.model, instructions: request.instructions,
+        // The plan accepts a custom tool only inside a namespace.
+        var tools = request.tool.map { [Body.Tool.namespace(.init(name: Self.namespace, description: "This Mac.", tools: [.init(name: $0.name, description: $0.description)]))] } ?? []
+        if request.searches, !refused.contains(.tools) { tools.append(.search) }
+        return Body(model: request.model, instructions: request.instructions,
              input: items.map { Self.item($0, tool: request.tool?.name) },
-             // The plan accepts a custom tool only inside a namespace.
-             tools: request.tool.map { [.init(name: Self.namespace, description: "This Mac.", tools: [.init(name: $0.name, description: $0.description)])] },
+             tools: tools.isEmpty ? nil : tools,
              store: false,
              service_tier: request.fast && !refused.contains(.service_tier) ? tiers.first : nil,
              reasoning: refused.contains(.reasoning) ? nil : request.effort.map { .init(effort: $0) })
@@ -579,14 +616,26 @@ public actor LiveClient {
             var input: String?
             var output: [Part]?
         }
-        struct Tool: Encodable { let type = "custom"; let name: String; let description: String }
-        struct Namespace: Encodable { let type = "namespace"; let name: String; let description: String; let tools: [Tool] }
+        struct Custom: Encodable { let type = "custom"; let name: String; let description: String }
+        struct Namespace: Encodable { let type = "namespace"; let name: String; let description: String; let tools: [Custom] }
+        /// https://developers.openai.com/api/docs/guides/tools-web-search
+        /// It finds what has been indexed and loads no page by itself. An address that somebody made up could otherwise carry away what is on the screen.
+        struct Search: Encodable { let type = "web_search"; let search_context_size = "low"; let external_web_access = false }
+        enum Tool: Encodable {
+            case namespace(Namespace), search
+            func encode(to encoder: any Encoder) throws {
+                switch self {
+                case .namespace(let tools): try tools.encode(to: encoder)
+                case .search: try Search().encode(to: encoder)
+                }
+            }
+        }
         struct Reasoning: Encodable { let effort: String }
         var type: String?
         let model: String
         let instructions: String
         let input: [Item]
-        let tools: [Namespace]?
+        let tools: [Tool]?
         let parallel_tool_calls = false
         let store: Bool
         var stream: Bool?
@@ -692,7 +741,10 @@ private final class LiveRedirects: NSObject, URLSessionTaskDelegate {
 
 /// The few fields Volaire reads from any streamed event.
 struct LiveWire: Decodable {
-    struct Item: Decodable { let id: String?; let type: String?; let phase: String?; let call_id: String? }
+    struct Item: Decodable {
+        struct Action: Decodable { let query: String?; let queries: [String]? }
+        let id: String?; let type: String?; let phase: String?; let call_id: String?; let action: Action?
+    }
     struct Usage: Decodable {
         struct Cached: Decodable { let cached_tokens: Int? }
         struct Reasoned: Decodable { let reasoning_tokens: Int? }
@@ -738,8 +790,13 @@ struct LiveReducer {
         case "response.output_item.added":
             guard let item = event.item else { return .none }
             if item.type == "custom_tool_call", let call = item.call_id { return .event(.call(id: call)) }
+            if item.type == "web_search_call" { return .event(.searching) }
             if item.phase == "commentary", let id = item.id { notes.insert(id) }
             return .none
+        case "response.output_item.done":
+            guard event.item?.type == "web_search_call", let action = event.item?.action else { return .none }
+            let words = (action.queries ?? action.query.map { [$0] } ?? []).filter { !$0.isEmpty }
+            return words.isEmpty ? .none : .event(.searched(words.joined(separator: "”, “")))
         case "response.output_text.delta", "response.custom_tool_call_input.delta":
             guard let delta = event.delta, !delta.isEmpty else { return .none }
             bytes += delta.utf8.count

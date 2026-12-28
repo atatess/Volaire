@@ -21,8 +21,8 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
-# Whatever else was asked for, it never ends up where a build for others belongs.
-[[ -n "$trial" ]] && output=dist/trial
+# Whatever else was asked for, it never ends up where a build for others belongs, or where Spotlight finds it.
+[[ -n "$trial" ]] && output=.build/test-app
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -63,7 +63,7 @@ codesign --force --options runtime --entitlements Resources/Volaire.entitlements
 codesign --verify --strict "$staging"
 
 app="$root/$output/Volaire.app"
-if [[ -L "$root/dist" || -L "$root/$output" || -L "$app" ]]; then
+if [[ -L "$root/dist" || -L "$root/.build" || -L "$root/$output" || -L "$app" ]]; then
     echo "Refusing to replace a symlink in the output path." >&2
     exit 1
 fi

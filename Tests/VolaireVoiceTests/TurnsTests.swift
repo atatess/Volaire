@@ -245,6 +245,89 @@ private func isPause(_ heard: Heard) -> Bool { if case .paused = heard { true } 
     #expect(stage.kinds.last == "ended Open Spotify")
 }
 
+/// Settles “Open Spotify” at the first pause. After it the recogniser begins anew, with whatever there is.
+private func afterASentence(_ sound: Double = 0.3) -> Stage {
+    var stage = Stage()
+    stage.say("Open Spotify")
+    stage.play(0.6, -70)
+    stage.play(sound, -30)
+    return stage
+}
+
+@Test func aBreathAfterASentenceIsNoNo() {
+    // What the recogniser wrote for a breath, a hum and a key, and how sure it was.
+    for (text, sure) in [("no", 0.4), ("No.", 0.14), ("oh", 0.49), ("no 0", 0.31)] {
+        var stage = afterASentence()
+        let time = stage.turns.time
+        #expect(stage.turns.wrote(Written(.first, text, from: time - 0.3, to: time, settled: false, settledUntil: time - 0.4)).isEmpty)
+        stage.play(0.32, -70)
+        _ = stage.turns.wrote(Written(.first, text, from: time - 0.3, to: time, settled: true, settledUntil: stage.turns.time, sure: sure))
+        stage.play(2, -70)
+        #expect(stage.kinds.last == "ended Open Spotify", "\(text): \(stage.kinds)")
+        #expect(!stage.heard.contains { if case .words(let words) = $0.what { words.lowercased().hasSuffix(text) } else { false } })
+    }
+}
+
+/// On a busy Mac, the word that everything is settled can come after the next noise.
+@Test func aBreathIsNoNoWhenTheNoticeIsLate() {
+    var turns = Turns(), heard: [Heard] = []
+    func play(_ seconds: Double, _ level: Double) { for _ in 0..<Int((seconds / 0.02).rounded()) { heard += turns.sound(level, lasting: 0.02) } }
+    play(1, -20)
+    play(0.34, -70)
+    heard += turns.wrote(Written(.first, "Open Spotify", from: 0, to: 1, settled: true, settledUntil: 1, sure: 0.95))
+    play(0.3, -70)
+    play(0.3, -30)
+    heard += turns.wrote(Written(.first, "No.", from: 1.64, to: 1.94, settled: true, settledUntil: 1.94, sure: 0.13))
+    heard += turns.wrote(Written(.both, "", from: 1.3, to: 1.3, settled: true, settledUntil: 1.94))
+    play(0.5, -70)
+    heard += turns.wrote(Written(.both, "", from: 0, to: 0, settled: true, settledUntil: turns.time))
+    play(2.5, -70)
+    #expect(heard.last == .ended(Words("Open Spotify")), "\(heard)")
+}
+
+@Test func aGuessTheRecogniserTakesBackDoesNotStay() {
+    var stage = afterASentence()
+    let time = stage.turns.time
+    _ = stage.turns.wrote(Written(.first, "no", from: time - 0.3, to: time, settled: false, settledUntil: time - 0.4))
+    stage.play(0.34, -70)
+    // It says only that everything is settled, and nothing of the word.
+    _ = stage.turns.wrote(Written(.both, "", from: stage.turns.time, to: stage.turns.time, settled: true, settledUntil: stage.turns.time))
+    stage.play(2, -70)
+    #expect(stage.kinds.last == "ended Open Spotify", "\(stage.kinds)")
+}
+
+@Test func aNoThatWasSaidStillCounts() {
+    for (text, sure) in [("no", 0.9), ("no no", 0.94), ("Stop.", 0.3), ("dur", 0.3), ("no the other one", 0.5)] {
+        var stage = afterASentence()
+        let time = stage.turns.time
+        stage.play(0.32, -70)
+        stage.heard += stage.turns.wrote(Written(.first, text, from: time - 0.3, to: time, settled: true, settledUntil: stage.turns.time, sure: sure)).map { (time, $0) }
+        stage.play(2.4, -70)
+        #expect(stage.kinds.last == "ended Open Spotify " + text, "\(stage.kinds)")
+    }
+}
+
+@Test func anUnsureWordInTheMiddleOfASentenceStays() {
+    var turns = Turns(), heard: [Heard] = []
+    func play(_ seconds: Double, _ level: Double) { for _ in 0..<Int((seconds / 0.02).rounded()) { heard += turns.sound(level, lasting: 0.02) } }
+    play(1.5, -20)
+    heard += turns.wrote(Written(.first, "Draw a path to", from: 0, to: 1, settled: true, settledUntil: 1, sure: 0.9))
+    play(0.34, -70)
+    heard += turns.wrote(Written(.first, "V2", from: 1, to: 1.5, settled: true, settledUntil: 1.82, sure: 0.4))
+    play(2, -70)
+    #expect(heard.last == .ended(Words("Draw a path to V2")), "\(heard)")
+}
+
+@Test func aSecondHearingOfABreathIsNoWordEither() {
+    var stage = afterASentence()
+    let time = stage.turns.time
+    stage.play(0.32, -70)
+    for text in [".", "Yeah."] { _ = stage.turns.wrote(Written(.second, text, from: time - 0.3, to: time, settled: true, settledUntil: stage.turns.time)) }
+    _ = stage.turns.wrote(Written(.first, "", from: time - 0.3, to: time, settled: true, settledUntil: stage.turns.time))
+    stage.play(2, -70)
+    #expect(stage.heard.last?.what == .ended(Words("Open Spotify")), "\(stage.heard.last as Any)")
+}
+
 @Test func aSecondHearingIsKeptWhereItDiffers() {
     var stage = Stage()
     stage.second = "Open Spot if I."

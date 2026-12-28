@@ -114,16 +114,48 @@ import os
         #expect(asked.words[1] == "Spoken: “No, make it yellow.”")
     }
 
-    @Test func aSoundWithoutWordsOnlyHoldsTheWork() async throws {
+    @Test func aSoundWithoutWordsHoldsNothingButTheEnd() async throws {
         let world = StillWorld(), (live, asked) = try await session(["click 10,10 Open\nwait 0.3\nclick 20,20 Open"], world: world)
         live.submit("go")
         try await until { world.steps.count == 1 }
         live.hear(.began)
-        try await Task.sleep(for: .milliseconds(600))
-        #expect(world.steps.count == 1)
+        try await until { world.steps.count == 2 }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(live.running)
         live.hear(.nothing)
         try await until { !live.running }
         #expect(world.steps.count == 2 && asked.words.dropFirst().allSatisfy(\.isEmpty))
+    }
+
+    /// The pause that would settle the words takes a moment, and until then nobody wants it to go on.
+    @Test func aNoHoldsTheWorkBeforeItsPause() async throws {
+        let world = StillWorld(), (live, _) = try await session(["click 10,10 Open\nwait 0.3\nclick 20,20 Open"], world: world)
+        live.submit("go")
+        try await until { world.steps.count == 1 }
+        live.hear(.began)
+        live.hear(.words("no not"))
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(world.steps.count == 1 && live.request == "go")
+        live.hear(.nothing)
+        try await until { !live.running }
+        #expect(world.steps.count == 2)
+    }
+
+    /// Whom the words are for can be known before they are over, and then more of them happens at once.
+    @Test func whatIsMeantForItNeedNotEnd() async throws {
+        let world = StillWorld(), (live, asked) = try await session(["click 10,10 Open\nwait 30", "type yellow"], world: world)
+        live.submit("make it blue")
+        try await until { world.steps.count == 1 }
+        live.hear(.paused(Words("Make it yellow")))
+        try await until { asked.words.count == 2 }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(world.steps.count == 1)
+        live.meant()
+        try await until { world.steps.last == .type("yellow") }
+        #expect(live.running && live.request == "make it blue\nMake it yellow")
+        live.hear(.ended(Words("Make it yellow")))
+        try await until { !live.running }
+        #expect(world.steps.count == 2)
     }
 
     @Test func aSpokenYesCountsOnlyWhereItCanOnlyBeTheUsers() async throws {
@@ -132,6 +164,7 @@ import os
             (send, Words("Yes."), 1.0, false, true), (send, Words("evet", other: "Evet."), 1, false, true), (send, Words("okay", other: "OK"), 1, false, true),
             // It was said before anyone could have read the question, other sound is on, or it may have been the opposite.
             (send, Words("Yes."), 0.1, false, false), (send, Words("Yes."), 1, true, false), (send, Words("go ahead", other: "don't go ahead"), 1, false, false), (send, Words("evet", other: "hayır"), 1, false, false),
+            (send, Words("Yes, send it.", mayBeNo: true), 1, false, false),
             // Anyone nearby can say it.
             (buy, Words("Yes."), 1, false, false),
         ] {
@@ -406,8 +439,8 @@ import os
     }
 
     @Test func wordsWithOneMeaningAreKnownHoweverTheyAreWritten() {
-        for text in ["stop", "Stop.", " Stop, stop! ", "Never mind.", "Dur!", "İptal", "Vazgeç.", "cancel that"] { #expect(LiveSession.isStop(text), "\(text)") }
-        for text in ["Stop before choosing a seat", "Don't stop", "durum", "", "cancel my order"] { #expect(!LiveSession.isStop(text), "\(text)") }
+        for text in ["stop", "Stop.", " Stop, stop! ", "Never mind.", "Dur!", "İptal", "Vazgeç.", "cancel that", "wait, stop", "No no no stop!", "okay stop it please", "Volaire, stop.", "Stop, Volaire.", "Hey Volaire, stop", "stop stop stop", "Stop everything.", "hayır dur", "Tamam, dur artık"] { #expect(LiveSession.isStop(text), "\(text)") }
+        for text in ["Stop before choosing a seat", "Don't stop", "durum", "", "cancel my order", "wait", "no", "hold on", "stop there and click it", "stop the music", "bekle", "hayır", "okay please"] { #expect(!LiveSession.isStop(text), "\(text)") }
         for text in ["No.", "Don’t", "No, don't.", "Hayır"] { #expect(LiveSession.isNo(text), "\(text)") }
         for text in ["No, the other one", "yes", "nobody"] { #expect(!LiveSession.isNo(text), "\(text)") }
     }
@@ -416,7 +449,7 @@ import os
 
     private func voice(_ other: Bool = false, _ ear: @escaping @MainActor () throws -> any Ear) -> Voice {
         let name = "volaire.test.\(UUID().uuidString)"
-        return Voice(defaults: UserDefaults(suiteName: name)!, othersSound: { OtherSound(playing: other ? ["com.spotify.client"] : []) }, ear: ear)
+        return Voice(defaults: UserDefaults(suiteName: name)!, othersSound: { OtherSound(playing: other ? ["com.spotify.client"] : []) }, reader: { nil }, ear: ear)
     }
 
     @Test func theUsersLanguagesAreHeardWithoutASetting() {
@@ -465,6 +498,49 @@ import os
         #expect(voice.state == .off && !voice.wanted)
         voice.summon()
         #expect(voice.state == .off)
+    }
+
+    /// The wrong microphone would be for nothing again and again. But nobody is told twice, and listening goes on.
+    @Test func aMicrophoneWithoutWordsIsMentionedOnce() async throws {
+        guard #available(macOS 26, *), await Scribe.isReady(Locale(identifier: "en-US")) else { return }
+        let voice = voice { try FileEar([], silence: 60) }
+        voice.patience = 0.3
+        voice.toggle()
+        try await until { voice.doubt != nil }
+        #expect(voice.state == .on)
+        voice.close()
+        // There is time to read it.
+        #expect(voice.doubt != nil)
+        voice.summon()
+        try await until { voice.state == .on }
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(voice.doubt == nil && voice.state == .on)
+        voice.close()
+    }
+
+    /// Someone who has spoken into it before is only thinking.
+    @Test func aMicrophoneThatBroughtWordsIsNotDoubted() async throws {
+        guard #available(macOS 26, *), await Scribe.isReady(Locale(identifier: "en-US")) else { return }
+        let name = "volaire.test.\(UUID().uuidString)", defaults = UserDefaults(suiteName: name)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: name) }
+        func opened() async throws -> Voice {
+            let voice = Voice(defaults: defaults, othersSound: { OtherSound() }, reader: { nil }) { try FileEar([], silence: 60) }
+            voice.patience = 0.3
+            if voice.wanted { voice.summon() } else { voice.toggle() }
+            try await until { voice.state == .on }
+            return voice
+        }
+        let first = try await opened()
+        try await until { first.doubt != nil }
+        first.hear(.began)
+        #expect(first.doubt != nil)
+        first.hear(.words("Open Notes"))
+        #expect(first.doubt == nil)
+        first.close()
+        let second = try await opened()
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(second.doubt == nil && second.state == .on)
+        second.close()
     }
 
     @Test func aMicrophoneThatFailsSaysSo() async throws {

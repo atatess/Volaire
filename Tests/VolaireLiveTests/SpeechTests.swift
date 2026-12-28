@@ -13,20 +13,19 @@ struct SpeechTests {
 
     // MARK: What may run early
 
-    @Test func onlyOpeningAnAppOrAFrontPageMayRunEarly() throws {
-        for line in ["open Spotify", "open Google Chrome", "open obilet.com", "open https://mail.google.com/", "wait 1"] {
-            #expect(Speech.mayRun(try Step.read(line).step, .speaking), "\(line)")
+    @Test func onlyWhatChangesNothingMayRunEarly() throws {
+        for line in ["open Spotify", "open Google Chrome", "open obilet.com", "open https://mail.google.com/", "open gemini.google.com in Google Chrome", "open obilet.com in Safari",
+                     "wait 1", "look", "read", "scroll 10,10 down 100", "hover 1,1"] {
+            #expect(Speech.mayRun(try Step.read(line).step) == true, "\(line)")
         }
-        for line in ["look", "read"] {
-            #expect(!Speech.mayRun(try Step.read(line).step, .speaking), "\(line)")
-            #expect(Speech.mayRun(try Step.read(line).step, .paused), "\(line)")
-        }
-        for line in ["open ~/Downloads", "open ~/Downloads/sales.csv in Numbers", "open sales.csv", "open obilet.com in Safari", "open obilet.com/seferler", "open https://a.com/?q=1",
+        for line in ["open ~/Downloads", "open ~/Downloads/sales.csv in Numbers", "open sales.csv", "open obilet.com in Slack", "open obilet.com/seferler", "open obilet.com/seferler in Safari", "open https://a.com/?q=1",
                      "open https://a.com/#x", "open https://me@a.com", "open http://a.com:8080", "open mailto:a@b.com", "open /Applications/Notes.app",
-                     "click 10,10 Open", "double 10,10 a", "type hello", "press return", "press cmd+q", "menu File > Close", "scroll 10,10 down 100", "drag 1,1 2,2",
-                     "hover 1,1", "note x", "say x", "done x", "final open Spotify"] {
-            #expect(!Speech.mayRun(try Step.read(line).step, .paused) || line.hasPrefix("final"), "\(line)")
+                     "double 10,10 a", "right 10,10 a", "cmd+click 10,10 a", "type hello", "press return", "press cmd+q", "menu File > Close", "drag 1,1 2,2",
+                     "circle 1,1 2,2", "clear", "note x", "say x", "done x"] {
+            #expect(Speech.mayRun(try Step.read(line).step) == false, "\(line)")
         }
+        // That depends on what is there.
+        #expect(Speech.mayRun(try Step.read("click 10,10 Open").step) == nil)
     }
 
     @Test func anAppOpensWhileTheUserIsStillSpeaking() async {
@@ -65,7 +64,8 @@ struct SpeechTests {
         #expect(await eventually { mind.requests.count == 1 })
         for words in ["find a bus from Istanbul to Ankara", "find a bus from Istanbul to Ankara on obilet.com", "find a bus from Istanbul to Ankara on obilet.com and"] {
             await pilot.hear(Spoken(words), .speaking)
-            await pause(0.15)
+            // Half a sentence that goes on for 0.3 s is worth a request by its length alone.
+            await pause(0.08)
             // The name itself can still change.
             #expect(mind.requests.count == 1, "\(words)")
         }
@@ -114,13 +114,13 @@ struct SpeechTests {
 
     @Test func anEarlyReplyThatTakesTooLongIsNotWaitedFor() async {
         let world = FakeWorld(), log = Log()
-        let mind = FakeMind([.pause(.seconds(4)), .text("open Spotify")], [.answer("Done.")])
+        let mind = FakeMind([.pause(.seconds(8)), .text("open Spotify")], [.answer("Done.")])
         let pilot = pilot(mind, world, log)
         await pilot.hear(Spoken("open Spotify now"), .speaking)
         #expect(await eventually { mind.requests.count == 1 })
         await pilot.hear(Spoken("Open Spotify now, please."), .paused)
         await pilot.hear(Spoken("Open Spotify now, please."), .ended)
-        #expect(await eventually(2) { log.ended })
+        #expect(await eventually(4) { log.ended })
         #expect(world.state.steps.isEmpty)
         #expect(mind.words(1) == ["Spoken: “Open Spotify now, please.”"] && mind.requests[1].history.isEmpty)
     }
@@ -129,7 +129,7 @@ struct SpeechTests {
         let world = FakeWorld(), log = Log()
         let mind = FakeMind([.note("Sure."), .text("click 100,50 Delete\nopen Spotify\nsay hello\ndone It is done")], [.answer("Done.")])
         let pilot = pilot(mind, world, log)
-        await pilot.hear(Spoken("delete the files that"), .speaking)
+        await pilot.hear(Spoken("delete the files that", isMeant: true), .speaking)
         #expect(await eventually { mind.requests.count == 1 })
         await pause(0.4)
         #expect(world.state.steps.isEmpty)
@@ -138,7 +138,7 @@ struct SpeechTests {
         #expect(await eventually { log.ended })
         // What the first reply wanted is gone for good.
         #expect(world.state.steps.isEmpty)
-        #expect(mind.words(1) == ["Spoken: “Delete the files that I name later.”"])
+        #expect(mind.words(1) == ["Spoken, now in full: “Delete the files that I name later.”"])
         #expect(mind.text(1).contains("the user was still speaking"))
     }
 
@@ -188,14 +188,14 @@ struct SpeechTests {
         await pilot.hear(Spoken("Open Notes"), .paused)
         #expect(await eventually { world.state.steps == [.open("Notes")] })
         await pause(0.3)
-        await pilot.hear(Spoken("Open Notes and write milk."), .paused)
+        await pilot.hear(Spoken("Open Notes to write milk."), .paused)
         #expect(await eventually { mind.requests.count == 2 })
-        await pilot.hear(Spoken("Open Notes and write milk."), .ended)
+        await pilot.hear(Spoken("Open Notes to write milk."), .ended)
         #expect(await eventually { log.ended })
         // The click belonged to the shorter request.
         #expect(world.state.steps == [.open("Notes"), .type("milk")])
         #expect(mind.requests[1].history.contains { if case .call = $0 { true } else { false } })
-        #expect(mind.words(1) == ["Spoken, now in full: “Open Notes and write milk.”"])
+        #expect(mind.words(1) == ["Spoken, now in full: “Open Notes to write milk.”"])
     }
 
     @Test func aQuestionAboutHalfASentenceIsNotAsked() async {
@@ -441,19 +441,247 @@ struct SpeechTests {
 
     // MARK: While it works
 
-    @Test func aSoundHoldsTheWorkAndLosesNothing() async {
+    @Test(arguments: ["", "so I was thinking that", "and also add"]) func theWorkGoesOnWhileTheUserSpeaks(_ words: String) async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("click 100,50 Open\n"), .pause(.milliseconds(300)), .text("type hello\n")], [.text("press tab\ndone Written.\n")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("write hello")
+        #expect(await eventually { world.state.steps.count == 1 })
+        await pilot.listen(true, to: words)
+        #expect(await eventually { world.state.steps.count == 3 })
+        // The end would come too early for what they are about to say.
+        await pause(0.4)
+        #expect(!log.ended && mind.requests.count == 2)
+        await pilot.listen(false)
+        #expect(await eventually { log.ended })
+        #expect(world.state.steps.count == 3)
+    }
+
+    @Test(arguments: ["no", "wait a second", "Hold on, I", "hayır öyle", "Stop", "please don't"]) func aStopIsHeardBeforeItIsOver(_ words: String) async {
         let world = FakeWorld(), log = Log()
         let mind = FakeMind([.text("click 100,50 Open\n"), .pause(.milliseconds(300)), .text("type hello\n")], [.answer("Done.")])
         let pilot = pilot(mind, world, log)
         await pilot.request("write hello")
         #expect(await eventually { world.state.steps.count == 1 })
-        await pilot.listen(true)
+        await pilot.hear(Spoken(words), .speaking)
         await pause(0.7)
         #expect(world.state.steps.count == 1)
-        await pilot.listen(false)
+        // It was nothing, so nothing is lost.
+        await pilot.unhear()
         #expect(await eventually { log.ended })
+        #expect(world.state.steps.count == 2 && mind.requests.count == 2)
+    }
+
+    /// The step under way is finished, what is done stays, and the next request goes on from there.
+    @Test func newWordsTurnTheWorkAtTheNextStep() async {
+        let world = FakeWorld(), log = Log()
+        world.set { $0.delay = .milliseconds(400) }
+        let mind = FakeMind([.text("click 100,50 Open\ntype wrong\npress tab\n"), .pause(.seconds(3))], [.text("type right\n")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("write wrong")
+        #expect(await eventually { mind.requests.count == 1 })
+        await pause(0.25)
+        let releases = world.state.releases
+        await pilot.hear(Spoken("Make that right", isMeant: true), .paused)
+        #expect(world.state.steps.isEmpty)
+        #expect(await eventually(1.5) { mind.requests.count == 2 })
+        // Nothing was let go of in the middle.
+        #expect(world.state.steps.count == 1 && world.state.releases == releases)
+        #expect(mind.words(1) == ["Spoken: “Make that right”"] && mind.text(1).contains("Cut short after 1 lines. Nothing after that ran."), "\(mind.text(1))")
+        #expect(mind.requests[1].history.contains { if case .call = $0 { true } else { false } })
+        // It is certain whom they are for, so the work does not wait for the silence after them.
+        #expect(await eventually { world.state.steps.last == .type("right") })
+        #expect(!log.ended)
+        await pilot.hear(Spoken("Make that right", isMeant: true), .ended)
+        #expect(await eventually { log.finished == "Done." })
+        #expect(world.state.steps.count == 2 && mind.requests.count == 3)
+    }
+
+    @Test func nobodyKnowsYetWhomTheWordsAreFor() async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("click 100,50 Open\n"), .pause(.seconds(3))], [.text("type right\n")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("write something")
+        #expect(await eventually { world.state.steps.count == 1 })
+        await pilot.hear(Spoken("Make that right"), .paused)
+        #expect(await eventually { mind.requests.count == 2 })
+        await pause(0.4)
+        #expect(world.state.steps.count == 1)
+        // The answer comes without new words.
+        await pilot.hear(Spoken("Make that right", isMeant: true), .paused)
+        #expect(await eventually { world.state.steps.count == 2 })
+        await pilot.hear(Spoken("Make that right", isMeant: true), .ended)
+        #expect(await eventually { log.finished == "Done." })
+        #expect(mind.requests.count == 3)
+    }
+
+    @Test func anAdditionLetsTheReplyFinish() async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("click 100,50 Open\n"), .pause(.milliseconds(500)), .text("type one\npress tab\ndone Written.\n")], [.text("type two\n")], [.answer("Both.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("write one")
+        #expect(await eventually { world.state.steps.count == 1 })
+        await pilot.hear(Spoken("And then write two", isMeant: true), .paused)
+        await pilot.hear(Spoken("And then write two", isMeant: true), .ended)
+        #expect(await eventually { log.finished == "Both." })
+        #expect(world.state.steps.count == 4 && world.state.steps.last == .type("two"))
+        #expect(mind.requests.count == 3 && mind.words(1) == ["Spoken: “And then write two”"])
+    }
+
+    @Test func aReplyThatTakesTooLongIsNotWaitedForWithAnAddition() async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("click 100,50 Open\n"), .pause(.seconds(20)), .text("type one\n")], [.answer("Both.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("write one")
+        #expect(await eventually { world.state.steps.count == 1 })
+        await pilot.hear(Spoken("And then write two", isMeant: true), .paused)
+        await pilot.hear(Spoken("And then write two", isMeant: true), .ended)
+        #expect(await eventually(5) { log.finished == "Both." })
+    }
+
+    @Test func newWordsEndAWait() async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("wait 30\n")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("wait for it")
+        #expect(await eventually { mind.requests.count == 1 })
+        await pause(0.4)
+        await pilot.hear(Spoken("What time is it"), .paused)
+        #expect(await eventually(1) { mind.requests.count == 2 })
+        await pilot.hear(Spoken("What time is it"), .ended)
+        #expect(await eventually { log.finished == "Done." })
+    }
+
+    /// The user may be taking it back right now.
+    @Test func whatMattersWaitsUntilTheUserHasFinished() async {
+        let world = FakeWorld(), log = Log()
+        world.set { $0.target = Target(app: "Mail", bundle: "com.apple.mail", role: "AXButton", names: ["Send"]) }
+        let mind = FakeMind([.pause(.milliseconds(200)), .text("click 100,50 Send\n"), .pause(.seconds(3))], [.answer("Not sent.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("send it")
+        #expect(await eventually { mind.requests.count == 1 })
+        await pilot.listen(true, to: "but only")
+        await pause(0.7)
+        #expect(log.question == nil)
+        await pilot.hear(Spoken("But only if it is finished", isMeant: true), .paused)
+        await pilot.hear(Spoken("But only if it is finished", isMeant: true), .ended)
+        #expect(await eventually { log.finished == "Not sent." })
+        #expect(log.question == nil && world.state.steps.isEmpty)
+    }
+
+    @Test func overheardWordsLeaveTheWorkAlone() async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("click 100,50 Open\n"), .pause(.milliseconds(500)), .text("type hello\n")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("write hello")
+        #expect(await eventually { world.state.steps.count == 1 })
+        // Nobody can tell from “and” whom it is for, and until the model knows the words, they change nothing.
+        await pilot.hear(Spoken("And then she left him"), .paused)
+        await pilot.unhear()
+        #expect(await eventually { log.ended })
+        #expect(world.state.steps.count == 2 && mind.requests.count == 2)
+        #expect(!mind.text(1).contains("overheard") && !mind.text(1).contains("Cut short"))
+    }
+
+    // MARK: Before the sentence is over
+
+    private static func page(_ role: String, _ name: String, _ window: String = "Fixture", _ page: String = "example.com") -> Target {
+        var target = Target(app: "Safari", bundle: "com.apple.Safari", window: window, role: role, names: [name])
+        target.page = page
+        if role == "AXLink" { target.link = URL(string: "https://example.com/pages/12") }
+        return target
+    }
+
+    @Test func aLinkIsClickedWhileTheUserIsStillSpeaking() async {
+        let world = FakeWorld(), log = Log()
+        world.set { $0.target = Self.page("AXLink", "All notebooks") }
+        let mind = FakeMind([.text("click 100,50 All notebooks\ntype early\n")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.hear(Spoken("go to my notebooks"), .speaking)
+        #expect(await eventually { mind.requests.count == 1 })
+        await pause(0.3)
+        // It could still be somebody else's talk.
+        #expect(world.state.steps.isEmpty)
+        await pilot.hear(Spoken("go to my notebooks", isMeant: true), .speaking)
+        #expect(await eventually { world.state.steps.count == 1 })
+        await pause(0.3)
+        #expect(world.state.steps.count == 1 && mind.requests.count == 1)
+        await pilot.hear(Spoken("Go to my notebooks and summarise the last one.", isMeant: true), .paused)
+        await pilot.hear(Spoken("Go to my notebooks and summarise the last one.", isMeant: true), .ended)
+        #expect(await eventually { log.finished == "Done." })
+        #expect(mind.text(1).contains("the user was still speaking") && world.state.steps.count == 1)
+    }
+
+    @Test(arguments: [page("AXButton", "Save"), page("AXLink", "Log out"), page("AXLink", "Add to basket"), page("AXCheckBox", "Newsletter"), page("AXLink", "Chat with Bob", "WhatsApp"),
+                      page("AXGroup", "Notes"), Target(app: "Notes", bundle: "com.apple.Notes", role: "AXButton", names: ["Lock Note"])])
+    func anythingElseWaitsForTheWholeSentence(_ target: Target) async {
+        let world = FakeWorld(), log = Log()
+        world.set { $0.target = target }
+        let mind = FakeMind([.text("click 100,50 \(target.names[0])\n")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.hear(Spoken("so on this page", isMeant: true), .speaking)
+        #expect(await eventually { mind.requests.count == 1 })
+        await pause(0.3)
+        #expect(world.state.steps.isEmpty)
+        await pilot.hear(Spoken("So on this page I want nothing.", isMeant: true), .ended)
+        #expect(await eventually { log.finished == "Done." })
+        #expect(world.state.steps.isEmpty)
+    }
+
+    @Test func aLongSentenceIsFollowedAlong() async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("wait 1")], [.text("open Notes")], [.text("scroll 100,50 down 100")], [.text("type early")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        var words = "okay so can"
+        await pilot.hear(Spoken(words, isMeant: true), .speaking)
+        #expect(await eventually { mind.requests.count == 1 })
+        await pause(0.1)
+        for (count, more) in [" you maybe go over to my", " thing with all the text and", " then look a bit further down there"].enumerated() {
+            words += more
+            await pilot.hear(Spoken(words, isMeant: true), .speaking)
+            #expect(await eventually(2) { mind.requests.count == count + 2 }, "\(more)")
+            await pause(0.2)
+        }
+        #expect(world.state.steps.count == 2 && world.state.steps.first == .open("Notes"))
+        // A word or two are not worth another request.
+        await pilot.hear(Spoken(words + " and there", isMeant: true), .speaking)
+        await pause(0.6)
+        #expect(mind.requests.count == 4)
+        await pilot.hear(Spoken(words + " and there.", isMeant: true), .ended)
+        #expect(await eventually { log.finished == "Done." })
         #expect(world.state.steps.count == 2)
-        #expect(mind.requests.count == 2)
+    }
+
+    /// “And” leaves what comes before it as it is, so that part is as good as finished.
+    @Test(arguments: [(" and then make", true), (" or maybe final", false), (" no wait", false)]) func whatStandsBeforeAnAndMayRun(_ more: String, _ runs: Bool) async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.pause(.milliseconds(300)), .text("type report\n")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.hear(Spoken("Call it report", isMeant: true), .paused)
+        #expect(await eventually { mind.requests.count == 1 })
+        await pilot.hear(Spoken("Call it report" + more, isMeant: true), .speaking)
+        await pause(0.8)
+        #expect(world.state.steps.count == (runs ? 1 : 0), "\(more)")
+        await pilot.stop()
+    }
+
+    @Test func aSentenceThatOnlyGoesOnLeavesTheStepInHandAlone() {
+        for (told, words) in [("pull up Gemini and then", "look into my projects"), ("check the latest notebook", "open that and just summarize what I worked on"), ("dosyayı aç", "ve sonra yazdır"), ("open Mail", "and then the calendar")] {
+            #expect(Speech.goesOn(words, after: told), "\(told) / \(words)")
+        }
+        for (told, words) in [("look up Ada Lovelace", "look up Grace Hopper"), ("open the first one", "the second one"), ("open the first one and then", "no, the second one"), ("open the moon page", "or not the moon, I mean Mars and then the sun"), ("open Mail", "")] {
+            #expect(!Speech.goesOn(words, after: told), "\(told) / \(words)")
+        }
+    }
+
+    @Test func whatPeopleSayWhileItWorks() {
+        for words in ["no", "No, the other one", "wait", "hold on a second", "and don’t send it", "STOP", "actually no", "Hayır", "dur bir dakika", "gönderme onu"] { #expect(Speech.halts(words), "\(words)") }
+        for words in ["now open it", "the notes", "nothing", "waiting for it", "stopwatch", "and another one", "", "durum nedir"] { #expect(!Speech.halts(words), "\(words)") }
+        for words in ["and then open it", "also the second one", "And make a list", "after that close it", "ve sonra kapat", "bir de şunu ekle"] { #expect(Speech.adds(words), "\(words)") }
+        for words in ["and", "and make it blue instead", "the second one", "and not that", "actually and", "and I mean the other", "ve yerine bunu", ""] { #expect(!Speech.adds(words), "\(words)") }
+        #expect(Speech.rest(of: "Open Notes, and write", after: "open notes") == "and write")
+        #expect(Speech.rest(of: "Open Votes and write", after: "open notes") == "Open Votes and write")
+        #expect(Speech.rest(of: "Open", after: "open notes") == "Open" && Speech.rest(of: "Open notes.", after: "open Notes") == "")
     }
 
     @Test func aSpokenCorrectionReplacesTheRestOfTheReply() async {
@@ -607,6 +835,200 @@ struct SpeechTests {
         #expect(await eventually { mind.requests.count >= 3 })
         let all = mind.requests[2].history + mind.requests[2].fresh
         #expect(all.contains { $0 == .user([.text("Spoken: “Click the first one”")]) })
+        await pilot.stop()
+    }
+
+    // MARK: Words that hold it back
+
+    private func list(_ text: String) -> [String] { text.split { $0 == "|" || $0.isNewline }.map { $0.trimmingCharacters(in: .whitespaces) } }
+
+    /// From a reviewer who looked for words that people use and Volaire missed.
+    @Test func whatPeopleSayToStopHolds() {
+        for words in list("""
+            no no no|nah|nope not that one|hold up|hold it|not yet|not now|not so fast|one second|one sec|just a second|just a moment|one moment|give me a second|that's not right|that's not it|not her|not Anna|not me|I didn't mean that|I didn't say that
+            I changed my mind|changed my mind|on second thought|forget about it|skip that|ignore that|drop it|abort|enough|that's enough|quit it|take that back|you shouldn't do that|easy easy|leave that|leave that alone|hey hey hey|stay there
+            yok|yok yok|yok onu değil|onu değil diğerini|bunu değil|şunu değil|Ahmet değil|bir saniye|bi saniye|bir dakika|bi dakika|bir dk|boş ver|boş ver onu|vazgeçtim|vazgeçelim|bekler misin|bekleyin|durun|durur musun|dursana|durdurun|olmaz
+            istemiyorum|onu istemiyorum|gerek yok|gerek kalmadı|bırak|bırak onu|kalsın|öyle kalsın|yeter|sakın|sakın gönderme|dokunma|girme|satın alma|alma|ekleme|seçme|paylaşma|yollama|atma|oynatma|kaydetme|kaldırma
+            göndermesin|göndermeyin|açmasın|açmayın|silmeyin|yapmayın|yapmasana|yapmayalım|iptal edelim|yanlışlıkla dedim|unut gitsin|ya dur|dur dur
+            hold|one minute|let me think|do nothing|undo that|bir bakayım|bi dur|yok ikincisi
+            moment|moment mal|lass das|lass es|lieber nicht|detente|cancela|déjalo|olvídalo|un momento|pas celui-là|n'ouvre pas|annule|laisse tomber|un instant|fermati|lascia stare|un attimo
+            """) { #expect(Speech.halts(words), "\(words)") }
+    }
+
+    /// Nothing that counts goes on while they say it was something else.
+    @Test func whatPeopleSayToCorrectHoldsWhatCounts() {
+        for words in list("sorry the other one|I mean the second one|the other one|actually the blue one|go back|öbürü|diğeri|pardon ikincisi|aslında mavi olsun|yani ikinciyi|geri dön|geri al|I said the second one|öteki|diğer dosya|ikincisini kastettim|ben ikinciyi demek istedim") {
+            #expect(Speech.corrects(words) && !Speech.adds(words) && !Speech.explains(words), "\(words)")
+        }
+        #expect(!Speech.corrects("the second notebook from the top"))
+    }
+
+    @Test func wordsThatHoldNobodyBack() {
+        for words in list("""
+            no problem|no worries go on|there's no rush|don't forget to add the date|I'm not sure what they are called|not sure if it's a project|I don't remember the name|not only the first one|open a second tab|at the moment I'm on the first page
+            why don't you open the latest one|I don't think they're called projects|I don't really know the name|there are no new messages so open the last one|look for non-profit jobs|find non-stop flights to Berlin|look what's wrong with my wifi
+            wait until it has loaded and click the first one|that's not a problem|it's not urgent|I'm not in a hurry|hold the shift key
+            sorun yok|acele yok|fikrim yok|önemli değil|defterler değil mi|fark etmez|ikinci defteri aç|Ayşe'nin olduğu sayfa|bir mesaj bırak|dosya var mı yok mu bak|içinde resim yok ama başlık var
+            """) { #expect(!Speech.halts(words), "\(words)") }
+    }
+
+    /// Whoever says what to do with it has finished saying which one they were looking for.
+    @Test func whatToDoWithItIsTheNextStep() {
+        let told = "and then check the latest notebook I worked on"
+        for words in list("open that and just summarize what I worked on|okay now open it|summarize it for me|read them to me|um open it") { #expect(Speech.startsOver(words, after: told), "\(words)") }
+        for words in list("open that|open that one|open that one on the right|copy that and|send it to Bob|delete it|open the second one|open it instead|read it to me first|open it if you can|and Bob") { #expect(!Speech.startsOver(words, after: told), "\(words)") }
+        for told in list("delete the last line|paste the text|close the window|send the second one|find the draft and delete it|check the one that you|find it if I|the second one|") { #expect(!Speech.startsOver("read it to me", after: told), "\(told)") }
+    }
+
+    /// What is heard differently at the end is something else, although it begins with “then”.
+    @Test(arguments: [("Then type the total for me", "Then type the title for May."), ("Then type it", "Also type it on page two."), ("Write the total there", "Write the total there once you have checked the numbers"), ("Write the total there", "Write the total there after that heading")])
+    func whatIsHeardDifferentlyIsNoAddition(_ first: String, _ second: String) async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("click 100,50 Open\nwait 20\n")], [.pause(.milliseconds(500)), .text("type wrong\n"), .pause(.seconds(2))], [.answer("Done.")])
+        let pilot = Pilot(model: "test", world: world, mind: mind.mind, report: log.add)
+        await pilot.request("open the sheet")
+        #expect(await eventually { world.state.steps.count == 1 })
+        await pause(0.2)
+        await pilot.hear(Spoken(first, isMeant: true), .paused)
+        #expect(await eventually { mind.requests.count == 2 })
+        await pilot.hear(Spoken(second, isMeant: true), .ended)
+        #expect(await eventually(4) { mind.requests.count == 3 })
+        #expect(!world.state.steps.contains(.type("wrong")), "\(first) → \(second)")
+        await pilot.stop()
+    }
+
+    /// “Send it to Anna” is not finished before “and Bob”.
+    @Test func whatGoesOnIsNoSecondRequest() {
+        for words in list("and then save it|then close the window|and save it as well|and open the second one|and open the first one|and check the first notebook|also turn on the light|after that go to the next page|ve sonra kaydet|sonra pencereyi kapat|ve kaydet onu") { #expect(Speech.adds(words), "\(words)") }
+        for words in list("next week|next Friday|next to the logo|and Bob|and Bob too|and accounts|then again maybe later|daha sonra yaparız|sonra bakarız|ve Ayşe|ve Ayşe'ye de|sonra hallederiz|y Bob|plus tax|and maybe do it tomorrow|and tomorrow|and then actually no|then later|then tomorrow|sonra yaparsın|and make it red|and type it in German|after that heading|after that one|after that email|when you're done with the table|when that's done tomorrow|once you have checked the numbers|once you have my okay|open that|open that one|open that one on the right|copy that|copy that and|email them|open the second one|open it instead|make it red|that and this|sonra gönder dersem|sonra gelirse") {
+            #expect(!Speech.adds(words), "\(words)")
+        }
+        // “… first” turns the order around, and “… if I” is not over.
+        for words in list("and read it to me first|and then translate it first|and save it before that|and then close it if it is empty|then do it once I am back") { #expect(!Speech.adds(words, after: "delete the last line"), "\(words)") }
+        for told in list("delete the last line if I|delete the last line after you|write to Anna and the|type hello before you|son satırı silmeden|bitince|kapatırsan|sil ve") { #expect(!Speech.adds("and then save it", after: told), "\(told)") }
+        for told in list("delete the last line|turn it on|log in|the notebook I worked on|open that|son satırı sil") { #expect(Speech.adds("and then save it", after: told), "\(told)") }
+        #expect(Speech.goesOn("and Bob", after: "send it to Anna"), "What is being worked out for Anna is still of use")
+    }
+
+    /// Reasons and thanks leave a request as it is. Words that people start with say nothing about what comes after them.
+    @Test func reasonsAndThanksChangeNothing() {
+        for words in list("because it is empty anyway|um because it's old|since it is late|çünkü boş|please|thank you so much|okay great|okay|yeah perfect|lütfen|tamam süper|um") { #expect(Speech.explains(words), "\(words)") }
+        for words in list("um in the second paragraph|well the first one|I want the one on page two|right above the table|that's on the second page|so the one with the date|okay in the second document|you know the blue one|şey ikinci satırı|evet ikinci satırı|tamam ikinci sayfadaki") {
+            #expect(!Speech.explains(words) && !Speech.adds(words), "\(words)")
+        }
+    }
+
+    /// Work runs, and the user takes it back in words that people use. Nothing more is typed.
+    @Test(arguments: ["yok onu değil diğerini", "bir dakika bir dakika", "vazgeçtim boş ver", "sakın yapma", "hold up not that one", "sorry I mean the other one", "I changed my mind", "no"]) func aStopInOtherWords(_ words: String) async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("click 100,50 Open\n"), .pause(.milliseconds(300)), .text("type hello\n"), .pause(.milliseconds(300)), .text("press tab\n")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("write hello")
+        #expect(await eventually { world.state.steps.count == 1 })
+        await pilot.hear(Spoken(words, isMeant: true), .speaking)
+        try? await Task.sleep(for: .seconds(1))
+        #expect(world.state.steps.count == 1, "ran on: \(world.state.steps)")
+        await pilot.stop()
+    }
+
+    /// During a task, the model answers “Delete the last line”, and the user goes on.
+    @Test(arguments: [(" of the other document", 1), (" actually the first one", 1), (" and then save it", 2), (" because it is empty anyway", 2), (" in the second", 1), ("", 2)]) func aStepOnHalfASentence(_ more: String, _ steps: Int) async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("click 100,50 Open\nwait 30\n")], [.pause(.milliseconds(500)), .text("press delete\n"), .pause(.seconds(3))], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("open the draft")
+        #expect(await eventually { world.state.steps.count == 1 })
+        await pilot.hear(Spoken("Delete the last line", isMeant: true), .paused)
+        #expect(await eventually { mind.requests.count == 2 })
+        await pilot.hear(Spoken("Delete the last line" + more, isMeant: true), .speaking)
+        try? await Task.sleep(for: .seconds(1))
+        #expect(world.state.steps.count == steps, "\(world.state.steps)")
+        await pilot.stop()
+    }
+
+    /// The sentence goes on and is over before the model has answered its first part.
+    @Test(arguments: [(" of the other document", false), (" on page two", false), (" and then save it", true), (" save it and close the window", false), (" read it to me first", false), (" and read it to me first", false), (" if I", false), ("", true)]) func aStepAfterTheEndOfTheSentence(_ more: String, _ runs: Bool) async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("click 100,50 Open\nwait 30\n")], [.pause(.milliseconds(1400)), .text("press delete\n"), .pause(.seconds(1))], [.pause(.seconds(1)), .text("press tab\n")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("open the draft")
+        #expect(await eventually { world.state.steps.count == 1 })
+        await pilot.hear(Spoken("Delete the last line", isMeant: true), .paused)
+        #expect(await eventually { mind.requests.count == 2 })
+        await pause(0.2)
+        await pilot.hear(Spoken("Delete the last line" + more, isMeant: true), .speaking)
+        await pause(0.4)
+        await pilot.hear(Spoken("Delete the last line" + more, isMeant: true), .paused)
+        await pause(0.5)
+        await pilot.hear(Spoken("Delete the last line" + more, isMeant: true), .ended)
+        await pause(1.5)
+        #expect(world.state.steps.contains(.press(Chord("delete"))) == runs, "\(world.state.steps)")
+        await pilot.stop()
+    }
+
+    /// Two additions have cut answers off. That is no reason to let the third one run into a correction.
+    @Test func aCorrectionAfterTwoAdditionsComesInTime() async {
+        let world = FakeWorld(), log = Log()
+        let slow = [FakeMind.Part.pause(.milliseconds(700)), .text("click 100,50 First\n"), .pause(.seconds(2))]
+        let mind = FakeMind([slow, slow, slow, [.pause(.milliseconds(300)), .text("press tab\n")], [.answer("Done.")]])
+        let pilot = pilot(mind, world, log)
+        await pilot.request("open the first one")
+        #expect(await eventually { mind.requests.count == 1 })
+        for number in 0..<2 {
+            await pilot.hear(Spoken("It is the one with the picture \(number)", isMeant: true), .ended)
+            #expect(await eventually(5) { mind.requests.count == number + 2 })
+            await pause(0.2)
+        }
+        let before = world.state.steps.count
+        await pilot.hear(Spoken("The second one instead", isMeant: true), .paused)
+        await pilot.hear(Spoken("The second one instead", isMeant: true), .ended)
+        await pause(1.2)
+        #expect(!world.state.steps.dropFirst(before).contains { if case .click = $0 { true } else { false } }, "\(world.state.steps)")
+        await pilot.stop()
+    }
+
+    /// A reply about half a sentence has opened something, was refused, and goes on writing.
+    @Test func aRefusedReplyIsNotWaitedFor() async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind([.text("open Notes\n"), .text("press cmd+n\n"), .text("type a long poem"), .pause(.seconds(6)), .text("\n")], [.text("press cmd+n\n")], [.answer("Done.")])
+        let pilot = pilot(mind, world, log)
+        await pilot.hear(Spoken("Open Notes and write", isMeant: true), .speaking)
+        #expect(await eventually { world.state.steps.count == 1 })
+        await pilot.hear(Spoken("Open Notes and write a poem", isMeant: true), .paused)
+        #expect(await eventually(2) { mind.requests.count == 2 })
+        #expect(mind.text(1).contains("the user was still speaking"), "It hears why")
+        await pilot.stop()
+    }
+
+    /// The model has become slow, and somebody pauses after every few words.
+    @Test func aSlowModelStillGetsSomewhere() async {
+        let world = FakeWorld(), log = Log()
+        let mind = FakeMind(Array(repeating: [.pause(.seconds(3.2)), .text("press tab\n")], count: 30))
+        let pilot = pilot(mind, world, log)
+        await pilot.request("go through all fields")
+        var words = ""
+        for number in 1...9 {
+            words += (number > 1 ? " " : "") + "because thing\(number) looks better"
+            await pilot.hear(Spoken(words, isMeant: true), .speaking)
+            await pause(0.8)
+            await pilot.hear(Spoken(words, isMeant: true), .paused)
+            await pause(0.7)
+        }
+        #expect(!world.state.steps.isEmpty, "Nothing in 13 s of talk")
+        await pilot.stop()
+    }
+
+    /// The new words are there before the step has begun, because the app takes a moment to say what is at the point.
+    @Test func aStepThatHadNotBegunIsLeftOut() async {
+        let world = SlowWorld(), log = Log()
+        let mind = FakeMind([.text("click 100,50 Open\n"), .pause(.seconds(3))], [.answer("Done.")])
+        let pilot = Pilot(model: "test", world: world, mind: mind.mind, report: log.add)
+        await pilot.request("open the first")
+        #expect(await eventually { world.isAsked })
+        await pilot.hear(Spoken("The second one instead", isMeant: true), .paused)
+        await pilot.hear(Spoken("The second one instead", isMeant: true), .ended)
+        try? await Task.sleep(for: .milliseconds(1200))
+        #expect(world.inner.state.steps.isEmpty, "\(world.inner.state.steps)")
         await pilot.stop()
     }
 }

@@ -43,12 +43,22 @@ public protocol World: Sendable {
     func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t?
     /// Where the app is that `open` would start for this name.
     func application(_ name: String) async -> URL?
+    /// The apps that open as soon as the user names one, by what people call them. Nil when nothing opens without the model.
+    var openable: [String: String]? { get }
     /// Lets go of anything still held down.
     func release()
-}
-
-extension World {
-    public func application(_ name: String) async -> URL? { nil }
+    /// Puts the pointer back where the user left it, unless they have moved it since.
+    func giveBack()
+    /// Draws over the screen, and does not wait until it is drawn.
+    func draw(_ sketch: Sketch) async
+    /// Takes away everything that was drawn.
+    func clear() async
+    /// How much of what was drawn is still there.
+    var drawings: Int { get async }
+    /// A place for something of this size where little is to see, in global points. Nil while the screen is not watched.
+    func room(for size: CGSize, near anchor: CGPoint, in bounds: CGRect, avoiding: [CGRect]) async -> CGRect?
+    /// How bright the screen is there, from 0 to 1. Nil while the screen is not watched.
+    func brightness(in area: CGRect) async -> Double?
 }
 
 /// The real Mac: every display, the mouse and the keyboard.
@@ -88,7 +98,18 @@ public final class Desk: World {
     public func focus(submitting: Bool) async -> Target { await Probe.focus(submitting: submitting) }
     public func selection(at point: CGPoint) async -> Target? { await Probe.selection(at: point) }
     public func application(_ name: String) async -> URL? { await Hands.application(named: Hands.split(name).thing) }
+    public var openable: [String: String]? { Opening.installed }
     public func release() { hands.release() }
+    public func giveBack() { hands.giveBack() }
+    // The app draws in windows of its own. Whoever puts them on the screen answers for them.
+    public func draw(_ sketch: Sketch) async {}
+    public func clear() async {}
+    public var drawings: Int { 0 }
+    public func room(for size: CGSize, near anchor: CGPoint, in bounds: CGRect, avoiding: [CGRect]) async -> CGRect? {
+        guard sight.running else { return nil }
+        return try? await sight.scene().room(for: size, near: anchor, in: bounds, avoiding: avoiding)
+    }
+    public func brightness(in area: CGRect) async -> Double? { sight.running ? try? await sight.scene().brightness(in: area) : nil }
 
     public func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? {
         guard AXIsProcessTrusted() else { throw HandsIssue.accessibility }
@@ -102,7 +123,7 @@ public final class Desk: World {
         case .press(let chord): try await hands.press(chord)
         case .open(let name): return try await hands.open(name, in: await Probe.folder())
         case .menu(let path): guard await Probe.choose(path) else { throw HandsIssue.failed }
-        case .look, .gather, .wait, .note, .say, .ask, .done: break
+        case .look, .gather, .wait, .draw, .clear, .note, .say, .ask, .done: break
         }
         return nil
     }

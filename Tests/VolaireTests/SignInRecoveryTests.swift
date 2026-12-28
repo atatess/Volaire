@@ -249,7 +249,7 @@ private final class Blank: World, @unchecked Sendable {
         studio.signIn()
         try await Task.sleep(for: .milliseconds(700))
         studio.stop()
-        try await Task.sleep(for: .milliseconds(100))
+        try await until { !studio.pending }
         #expect(!studio.pending, "Cancel does nothing until the prompt is answered")
         // A new try gets through as soon as macOS answers, although the old renewal never does.
         studio.signIn()

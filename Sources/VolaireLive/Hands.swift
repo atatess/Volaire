@@ -33,6 +33,8 @@ final class Hands: @unchecked Sendable {
     /// Where a drag is now and where it began, while the mouse button is down.
     private let held = OSAllocatedUnfairLock<(at: CGPoint, from: CGPoint)?>(initialState: nil)
     private var layout: (any NSObjectProtocol)?
+    /// Where the user left the pointer, and where a step has put it since. `turn` counts those steps, and `stays` is for one that points at something.
+    private let pointer = OSAllocatedUnfairLock<(home: CGPoint?, left: CGPoint, turn: Int, stays: Bool)>(initialState: (nil, .zero, 0, false))
 
     @MainActor init() {
         source = CGEventSource(stateID: .hidSystemState)
@@ -63,9 +65,50 @@ final class Hands: @unchecked Sendable {
 
     private func pause(_ milliseconds: Int) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
 
-    func move(to point: CGPoint) throws { try mouse(.mouseMoved, at: point) }
+    // MARK: The user's pointer
+
+    /// Clicks need the one pointer the Mac has. It is borrowed for them and goes back to where the user left it.
+    private func borrow(for point: CGPoint, staying: Bool = false) {
+        pointer.withLock { pointer in
+            pointer.turn += 1
+            pointer.stays = staying
+            guard let now = CGEvent(source: nil)?.location else { return }
+            // The user may have moved it since the last step.
+            if pointer.home == nil || !Self.isSame(now, pointer.left) { pointer.home = now }
+            pointer.left = point
+        }
+    }
+
+    private func left(at point: CGPoint) { pointer.withLock { $0.left = point } }
+
+    /// Puts the pointer back where the user left it, unless they have moved it since or it points at something. Nobody waits for this.
+    func giveBack() {
+        let turn = pointer.withLock { $0.turn }
+        Task.detached(priority: .userInitiated) { [pointer] in
+            // Some apps ask where the pointer is only when they get to the click.
+            try? await Task.sleep(for: .milliseconds(60))
+            pointer.withLock { pointer in
+                // The next step already has it.
+                guard pointer.turn == turn, !pointer.stays, let home = pointer.home else { return }
+                pointer.home = nil
+                guard let now = CGEvent(source: nil)?.location, Self.isSame(now, pointer.left) else { return }
+                CGWarpMouseCursorPosition(home)
+                // Without this, macOS ignores the mouse for a moment after such a jump.
+                CGAssociateMouseAndMouseCursorPosition(1)
+            }
+        }
+    }
+
+    private static func isSame(_ one: CGPoint, _ other: CGPoint) -> Bool { abs(one.x - other.x) < 2 && abs(one.y - other.y) < 2 }
+
+    /// It stays there, because whatever it brings up goes away with it.
+    func move(to point: CGPoint) throws {
+        borrow(for: point, staying: true)
+        try mouse(.mouseMoved, at: point)
+    }
 
     func click(at point: CGPoint, button: Step.Button, count: Int, holding held: Set<Chord.Modifier> = []) async throws {
+        borrow(for: point)
         let flags = Self.flags(held)
         let (down, up, which): (CGEventType, CGEventType, CGMouseButton) =
             button == .left ? (.leftMouseDown, .leftMouseUp, .left) : (.rightMouseDown, .rightMouseUp, .right)
@@ -82,6 +125,10 @@ final class Hands: @unchecked Sendable {
     }
 
     func drag(from start: CGPoint, to end: CGPoint) async throws {
+        borrow(for: start)
+        // An interrupted one ends where it began.
+        var last = start
+        defer { left(at: last) }
         try mouse(.mouseMoved, at: start)
         await pause(30)
         try Task.checkCancellation()
@@ -107,6 +154,7 @@ final class Hands: @unchecked Sendable {
         await pause(60)
         try Task.checkCancellation()
         guard held.withLock({ grip in defer { grip = nil }; return grip != nil }) else { throw CancellationError() }
+        last = end
         try mouse(.leftMouseUp, at: end, clicks: 1)
     }
 
@@ -121,6 +169,8 @@ final class Hands: @unchecked Sendable {
     }
 
     func scroll(at point: CGPoint, dx: Double, dy: Double) async throws {
+        // These events go to whatever is under the pointer.
+        borrow(for: point)
         try mouse(.mouseMoved, at: point)
         await pause(8)
         var (x, y) = (dx, dy)
@@ -764,6 +814,8 @@ enum Probe {
             let control = ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton",
                            "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXTabGroup", "AXMenuBarItem"].contains(role)
             if target.role.isEmpty || control { target.role = subrole == kAXSearchFieldSubrole ? "AXSearchField" : role }
+            if role == "AXLink" { target.link = value(current, kAXURLAttribute) as? URL }
+            if subrole == "AXTabButton" { target.tab = true }
             if role == "AXCheckBox" { target.isOn = (value(current, kAXValueAttribute) as? NSNumber).map { $0.intValue == 1 } }
             if control { return parts }
             node = element(current, kAXParentAttribute)

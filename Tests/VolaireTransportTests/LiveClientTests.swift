@@ -123,7 +123,7 @@ struct LiveClientTests {
         for try await event in client.respond(request) {
             switch event {
             case .commands(let piece), .words(let piece, _): text += piece
-            case .call: break
+            case .call, .searching, .searched: break
             case .finished(let value): usage = value
             }
         }
@@ -315,6 +315,118 @@ struct LiveClientTests {
         _ = try await collect(client, request("two"))
         // Both names of the setting are tried once, then neither again.
         #expect(server.requests.map { $0["service_tier"] as? String } == ["priority", "fast", nil, nil])
+    }
+
+    /// The model looks things up on OpenAI's side. Nothing but the words of the question and the answer go through here.
+    @Test func searchesTheWebBesideTheTool() async throws {
+        let server = try await SocketServer { _, _ in [
+            .event(["type": "response.output_item.added", "item": ["id": "w", "type": "web_search_call"]]),
+            .event(["type": "response.output_item.done", "item": ["id": "w", "type": "web_search_call", "action": ["type": "search", "query": "release", "queries": ["release", "release date"]]]]),
+            .event(["type": "response.output_item.added", "item": ["id": "f", "type": "message", "phase": "final_answer"]]),
+            .event(["type": "response.output_text.delta", "item_id": "f", "delta": "In May."]), completes("r1"),
+        ] }
+        defer { server.stop() }
+        let client = LiveClient(token: "t", settings: settings(server.url))
+        var ask = request("when?"), events: [LiveEvent] = []
+        ask.searches = true
+        for try await event in client.respond(ask) { events.append(event) }
+        #expect(events.dropLast() == [.searching, .searched("release”, “release date"), .words("In May.", final: true)])
+        let tools = try #require(server.requests.first?["tools"] as? [[String: Any]])
+        #expect(tools.map { $0["type"] as? String } == ["namespace", "web_search"])
+        // No page is loaded for it, so an address that a page made up cannot take anything along.
+        #expect(tools.last?["external_web_access"] as? Bool == false)
+    }
+
+    /// A plan without the search still does everything else.
+    @Test func goesOnWithoutASearchThePlanRefuses() async throws {
+        let server = try await SocketServer { body, count in
+            (body["tools"] as? [[String: Any]])?.count == 2 ? [fails("invalid_request_error", param: "tools[1].type")] : [says("ok"), completes("resp_\(count)")]
+        }
+        defer { server.stop() }
+        let client = LiveClient(token: "t", settings: settings(server.url))
+        var ask = request("one")
+        ask.searches = true
+        #expect(try await collect(client, ask).0 == "ok")
+        #expect(try await collect(client, ask).0 == "ok")
+        #expect(server.requests.map { ($0["tools"] as? [Any])?.count } == [2, 1, 1])
+    }
+
+    /// The server may say only in a sentence what it refuses.
+    @Test func triesOnceWithoutTheSearchWhenNothingElseIsNamed() async throws {
+        let server = try await SocketServer { body, count in (body["tools"] as? [[String: Any]])?.count == 2 ? [fails("invalid_request_error")] : [says("ok"), completes("resp_\(count)")] }
+        defer { server.stop() }
+        var ask = request("one")
+        ask.searches = true
+        let client = LiveClient(token: "t", settings: settings(server.url))
+        #expect(try await collect(client, ask).0 == "ok")
+        #expect(try await collect(client, ask).0 == "ok")
+        #expect(server.requests.map { ($0["tools"] as? [Any])?.count } == [2, 1, 1])
+        // Something else was wrong, so the next request has the search again.
+        let other = try await SocketServer { _, count in count < 3 ? [fails("invalid_request_error")] : [says("ok"), completes("resp_\(count)")] }
+        defer { other.stop() }
+        let second = LiveClient(token: "t", settings: settings(other.url))
+        await #expect(throws: (any Error).self) { try await collect(second, ask) }
+        #expect(try await collect(second, ask).0 == "ok")
+        #expect(other.requests.map { ($0["tools"] as? [Any])?.count } == [2, 1, 2])
+    }
+
+    private func tools(_ server: SocketServer) -> [Int?] { server.requests.map { ($0["tools"] as? [Any])?.count } }
+    private func question(_ text: String = "one", chain: Int = 1) -> LiveRequest {
+        var question = request(text, chain: chain)
+        question.searches = true
+        return question
+    }
+
+    /// The user cuts in while the try without the search is on its way. Nobody knows then whether the search was to blame.
+    @Test func aTryThatWasCutOffKeepsTheSearch() async throws {
+        let server = try await SocketServer { _, count in
+            switch count {
+            case 1: [fails("invalid_request_error")]
+            case 2: [.pause(3000), fails("invalid_request_error")]
+            default: [says("ok"), completes("resp_\(count)")]
+            }
+        }
+        defer { server.stop() }
+        let client = LiveClient(token: "t", settings: settings(server.url))
+        let first = Task { try await collect(client, question()) }
+        for _ in 0..<400 where server.requests.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        first.cancel()
+        _ = try? await first.value
+        #expect(try await collect(client, question("two", chain: 2)).0 == "ok")
+        #expect(tools(server) == [2, 1, 2])
+    }
+
+    @Test func aConnectionThatEndsDuringTheTryStillAnswers() async throws {
+        let server = try await SocketServer { body, count in
+            (body["tools"] as? [Any])?.count == 2 ? [fails("invalid_request_error")] : count == 2 ? [.close] : [says("ok"), completes("resp_\(count)")]
+        }
+        defer { server.stop() }
+        #expect(try await collect(LiveClient(token: "t", settings: settings(server.url)), question()).0 == "ok")
+    }
+
+    /// Only going on from the last reply was wrong. The whole history cures that, and the search stays.
+    @Test func aBrokenContinuationIsNotBlamedOnTheSearch() async throws {
+        let server = try await SocketServer { body, count in
+            body["previous_response_id"] != nil && count == 2 ? [fails("invalid_request_error")] : [says("ok"), completes("resp_\(count)")]
+        }
+        defer { server.stop() }
+        let client = LiveClient(token: "t", settings: settings(server.url))
+        for text in ["one", "two", "three"] { #expect(try await collect(client, question(text)).0 == "ok") }
+        #expect(tools(server).last == 2)
+    }
+
+    /// One refusal that had nothing to do with the search. It would look as if leaving it out had helped.
+    @Test func theSearchComesBackAfterAWhile() async throws {
+        let server = try await SocketServer { _, count in count == 1 ? [fails("invalid_request_error")] : [says("ok"), completes("resp_\(count)")] }
+        defer { server.stop() }
+        var settings = settings(server.url)
+        settings.withoutSearch = 0.4
+        let client = LiveClient(token: "t", settings: settings)
+        for text in ["one", "two"] { #expect(try await collect(client, question(text)).0 == "ok") }
+        #expect(tools(server) == [2, 1, 1])
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(try await collect(client, question("three")).0 == "ok")
+        #expect(tools(server).last == 2)
     }
 
     @Test func readsTheRefusedFieldFromTheServersSentence() throws {

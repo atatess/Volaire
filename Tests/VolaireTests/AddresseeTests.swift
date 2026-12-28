@@ -39,7 +39,7 @@ import os
         @MainActor init(_ sound: OtherSound = OtherSound(), attentive: Bool = true) {
             let now = OSAllocatedUnfairLock(initialState: sound)
             self.sound = now
-            voice = Voice(defaults: UserDefaults(suiteName: "volaire.test.\(UUID().uuidString)")!, othersSound: { now.withLock { $0 } }) { throw VoiceIssue.microphone }
+            voice = Voice(defaults: UserDefaults(suiteName: "volaire.test.\(UUID().uuidString)")!, othersSound: { now.withLock { $0 } }, reader: { nil }) { throw VoiceIssue.microphone }
             voice.heard = { [unowned self] in heard.append($0) }
             voice.left = { [unowned self] in left.append($0) }
             voice.judge = { [judge] words, _, before in judge.ask(words.text, before) }
@@ -113,6 +113,46 @@ import os
         #expect(room.heard.last == .nothing)
     }
 
+    @Test func itSaysOnceThatTheWordsAreForVolaire() async {
+        let room = Room()
+        var times = 0
+        room.voice.meant = { times += 1 }
+        room.voice.hear(.began)
+        room.voice.hear(.words("can you go to my notebooks"))
+        room.voice.hear(.words("can you go to my notebooks and open the last"))
+        #expect(room.judge.asked == ["can you go to my notebooks"] && times == 0 && !room.voice.isMeant)
+        await room.judge.answer("can you go to my notebooks", true)
+        #expect(times == 1 && room.voice.isMeant)
+        room.voice.hear(.paused(Words("Can you go to my notebooks and open the last one")))
+        #expect(times == 1 && room.voice.isMeant)
+        // After the shortcut, nobody has to ask.
+        let other = Room()
+        other.voice.addressed = .distantFuture
+        other.voice.meant = { times += 1 }
+        other.voice.hear(.began)
+        #expect(times == 2 && other.voice.isMeant)
+    }
+
+    /// People think while they speak, so a no about the first words of a likely sentence does not count yet.
+    @Test func aLikelySentenceMayStartWithAnything() async {
+        let room = Room()
+        room.voice.hear(.began)
+        room.voice.hear(.words("so I was thinking maybe"))
+        await room.judge.answer("so I was thinking maybe", false)
+        #expect(room.heard == [.began, .words("so I was thinking maybe")] && !room.voice.isMeant)
+        let all = "so I was thinking maybe you could open Notes"
+        room.voice.hear(.paused(Words(all)))
+        await room.judge.answer(all, true)
+        #expect(room.heard.last == .paused(Words(all)) && room.voice.isMeant)
+        // When nothing follows, it does count.
+        let other = Room()
+        other.voice.hear(.began)
+        other.voice.hear(.words("so I was thinking maybe"))
+        await other.judge.answer("so I was thinking maybe", false)
+        other.voice.hear(.paused(Words("So I was thinking, maybe.")))
+        #expect(other.heard.last == .nothing && other.judge.asked.count == 1)
+    }
+
     @Test func theRestOfASentenceCanStillBeForVolaire() async {
         let room = Room()
         room.say("I'll be there in a minute", ends: false)
@@ -144,14 +184,14 @@ import os
         room.say("Our offer is forty thousand and not more than that")
         #expect(room.judge.asked.isEmpty && room.heard.isEmpty && room.voice.hearsCall)
         room.say("Voltaire, go to the next slide")
-        #expect(room.judge.asked == ["Voltaire, go to the next slide"])
+        #expect(room.judge.asked == ["Volaire, go to the next slide"])
         // What the others said does not go along with it either, also when the call is over.
         #expect(room.judge.before.last == [])
-        await room.judge.answer("Voltaire, go to the next slide", true)
-        #expect(room.heard.last == .ended(Words("Voltaire, go to the next slide")))
+        await room.judge.answer("Volaire, go to the next slide", true)
+        #expect(room.heard.last == .ended(Words("Volaire, go to the next slide")))
         room.sound.withLock { $0 = OtherSound() }
         room.say("Make it yellow")
-        #expect(room.judge.before.last?.map(\.text) == ["Voltaire, go to the next slide"])
+        #expect(room.judge.before.last?.map(\.text) == ["Volaire, go to the next slide"])
     }
 
     @Test func inACallOnlyWhatFollowsTheNameIsPassedOn() async {
@@ -159,9 +199,93 @@ import os
         let price = "Our offer is forty thousand", all = price + " Volaire next slide"
         room.say(price, ends: false)
         for event in [Heard.words(all), .paused(Words(all, other: "Our offer is 40,000 Voltaire next slide")), .ended(Words(all))] { room.voice.hear(event) }
-        #expect(room.judge.asked == ["Volaire next slide"])
-        await room.judge.answer("Volaire next slide", true)
-        #expect(room.heard == [.began, .paused(Words("Volaire next slide")), .ended(Words("Volaire next slide"))])
+        #expect(room.judge.asked == ["Volaire, next slide"])
+        await room.judge.answer("Volaire, next slide", true)
+        #expect(room.heard == [.began, .paused(Words("Volaire, next slide")), .ended(Words("Volaire, next slide"))])
+    }
+
+    /// “Say Volaire first”: most people say it, and wait.
+    @Test func theNameAloneCallsItLikeTheShortcut() async {
+        for name in ["Volaire", "Valet.", "Hey Valley.", "The lair."] {
+            for sound in [Self.call, Self.music, OtherSound()] {
+                let room = Room(sound)
+                room.say(name)
+                #expect(room.judge.asked.isEmpty && !room.voice.hearsCall && !room.heard.contains { if case .ended = $0 { true } else { false } }, "\(name): \(room.heard)")
+                // Whoever was told that somebody speaks is told that it is over.
+                #expect(room.heard == (sound.isQuiet ? [.began, .nothing] : []), "\(name): \(room.heard)")
+                room.say("Next slide")
+                #expect(room.heard.last == .ended(Words("Next slide")) && room.judge.asked.isEmpty, "\(name): \(room.heard)")
+                let count = room.heard.count
+                // It covers one request, like the shortcut.
+                guard sound == Self.call else { continue }
+                room.say("Our offer is forty thousand")
+                #expect(room.heard.count == count && room.judge.asked.isEmpty && room.voice.hearsCall)
+            }
+        }
+    }
+
+    /// Talk to somebody else, a short pause, “Volaire”, a long one, and then the request.
+    @Test func theNameAloneAfterOtherTalkCallsItToo() {
+        for name in ["Volaire.", "Valet."] {
+            let room = Room(Self.call), talk = "Our offer is forty thousand.", all = talk + " " + name
+            room.say(talk, ends: false)
+            for event in [Heard.words(all), .paused(Words(all, breaks: [5])), .ended(Words(all, breaks: [5]))] { room.voice.hear(event) }
+            #expect(room.judge.asked.isEmpty && room.heard.isEmpty && !room.voice.hearsCall, "\(room.heard)")
+            room.say("Next slide")
+            #expect(room.heard.last == .ended(Words("Next slide")) && room.judge.asked.isEmpty, "\(room.heard)")
+            let count = room.heard.count
+            room.say("The salary is ninety")
+            #expect(room.heard.count == count && room.judge.asked.isEmpty)
+        }
+    }
+
+    @Test func aWordAfterAHesitationIsNotTheName() {
+        for (talk, word) in [("We could meet in the", "valley."), ("Leave the car with the", "valet."), ("I told him it is a", "Vole"), ("I was reading", "Voltaire at the time")] {
+            let room = Room(Self.call), count = talk.split(separator: " ").count, all = talk + " " + word
+            room.say(talk, ends: false)
+            for event in [Heard.words(all), .paused(Words(all, breaks: [count])), .ended(Words(all, breaks: [count]))] { room.voice.hear(event) }
+            #expect(room.voice.hearsCall)
+            room.say("The salary is ninety")
+            #expect(room.judge.asked.isEmpty && room.heard.isEmpty, "\(all): \(room.judge.asked) \(room.heard)")
+        }
+        // The name itself needs no full stop before it.
+        let room = Room(Self.call), all = "Our offer is forty thousand Volaire next slide"
+        room.say("Our offer is forty thousand", ends: false)
+        room.voice.hear(.ended(Words(all, breaks: [5])))
+        #expect(room.judge.asked == ["Volaire, next slide"])
+    }
+
+    @Test func theNameOnceMoreDoesNotTakeTheRequestBack() async {
+        let room = Room(Self.call), request = "Volaire, next slide."
+        room.say(request, ends: false)
+        await room.judge.answer(request, true)
+        room.voice.hear(.paused(Words(request + " Volaire.", breaks: [3])))
+        room.voice.hear(.ended(Words(request + " Volaire.", breaks: [3])))
+        await room.judge.answer(request + " Volaire.", true)
+        #expect(room.heard.last == .ended(Words(request + " Volaire.")), "\(room.heard)")
+    }
+
+    @Test func aPauseAfterTheNameIsNoEnd() async {
+        let room = Room(Self.call)
+        for event in [Heard.began, .words("Valet"), .paused(Words("Valet.")), .words("Valet, next slide"), .paused(Words("Valet, next slide.")), .ended(Words("Valet, next slide."))] { room.voice.hear(event) }
+        #expect(room.judge.asked == ["Volaire, next slide."])
+        await room.judge.answer("Volaire, next slide.", true)
+        #expect(room.heard.last == .ended(Words("Volaire, next slide.")))
+    }
+
+    @Test func theNameIsWrittenAsItShouldBe() {
+        for (text, name, alone) in [("Valet, open Spotify.", "Volaire, open Spotify.", false), ("Hey Valley what is on my calendar", "Hey Volaire, what is on my calendar", false), ("Vole", "Volaire", true),
+                                    ("The layer.", "Volaire.", true), ("Hey, Voller.", "Hey, Volaire.", true), ("Mola ile notları aç", "Volaire, notları aç", false), ("Velair make it yellow", "Volaire, make it yellow", false), ("Voler Open Spotify.", "Volaire, Open Spotify.", false)] {
+            #expect(Addressee.call(text) == Addressee.Call(text: name, isAlone: alone), "\(text)")
+        }
+        // The two words of a name become one, and everything after them moves.
+        #expect(Addressee.call("Hey mola ile aç ve bekle", breaks: [3, 4]) == Addressee.Call(text: "Hey Volaire, aç ve bekle", isAlone: false, breaks: [2, 3]))
+        for text in ["Villa prices in Izmir", "Value, I think, is what counts", "Valla, bilmiyorum", "The layer needs a name", "Voltaire quotes", "Well, open it", "Volume up", "Valid.", "Open the valet page", "Valerie, can you send it", "Hey Violet", "", "Hey",
+                     // These would open it in the middle of a call.
+                     "Voilà.", "Voila, that is our offer", "Villa.", "Volt.", "Hey Val", "Vallaha, bilmiyorum", "Violetta, can you send the contract", "Okay valet parking is included", "So villa prices went up",
+                     "Tamam vallaha gelirim yarın", "The liar."] {
+            #expect(Addressee.call(text) == nil, "\(text)")
+        }
     }
 
     @Test func aCallThatBeginsInTheMiddleOfASentenceIsNoticed() {

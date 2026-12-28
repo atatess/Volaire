@@ -19,7 +19,7 @@ public enum VoiceIssue: Error, Equatable, LocalizedError {
 /// Turns 16 kHz sound into words, all on this Mac. macOS does the work and keeps nothing.
 ///
 /// Two recognisers listen to the same sound. Dictation is first: it writes word by word, knows the names it is given
-/// and speaks many languages. The other one is slower and better at grammar, and only a few languages have it.
+/// and speaks many languages. The other one is slower and better at grammar, and only a few languages have it. In English, `Reader` is better than both.
 /// Somebody who speaks two languages is listened to in both, because the sound itself does not say which one it is.
 @available(macOS 26, *)
 public actor Scribe {
@@ -35,14 +35,14 @@ public actor Scribe {
     public nonisolated let written: AsyncStream<Written>
     private let sink: AsyncStream<Written>.Continuation
 
-    /// `names` are words that sound like others, such as the names of apps.
-    public init(_ languages: [Locale], names: [String] = []) async throws {
+    /// `names` are words that sound like others, such as the names of apps. `reader` is the language that somebody else reads as well, so it needs no second recogniser.
+    public init(_ languages: [Locale], names: [String] = [], reader: Int? = nil) async throws {
         var dictations: [DictationTranscriber] = [], speeches: [(tongue: Int, reader: SpeechTranscriber)] = []
         for (index, language) in languages.enumerated() {
             guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: language) else { throw VoiceIssue.language(Self.name(language)) }
             guard await Self.isReady(locale) else { throw VoiceIssue.missing(Self.name(locale)) }
             dictations.append(Self.dictation(locale))
-            if let same = await SpeechTranscriber.supportedLocale(equivalentTo: language), same.language.languageCode == locale.language.languageCode,
+            if index != reader, let same = await SpeechTranscriber.supportedLocale(equivalentTo: language), same.language.languageCode == locale.language.languageCode,
                await SpeechTranscriber.installedLocales.contains(where: { $0.identifier(.bcp47) == same.identifier(.bcp47) }) {
                 speeches.append((index, SpeechTranscriber(locale: same, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [])))
             }

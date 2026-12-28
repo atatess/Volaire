@@ -7,6 +7,10 @@ struct Launcher {
     @MainActor
     static func main() {
         let args = CommandLine.arguments
+#if TRIAL
+        // Without a plan it would look like Volaire but hear only recordings. Whoever opens it by hand wants the real one.
+        if Trial.plan == nil, !args.dropFirst().contains(where: { $0.hasPrefix("--") && $0 != "--trial" }) { return Trial.handOver() }
+#endif
         if args.count == 2, ["--check-access", "--request-screen-access"].contains(args[1]) {
             _ = NSApplication.shared
             let screen = CGPreflightScreenCaptureAccess()

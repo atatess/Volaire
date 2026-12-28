@@ -154,3 +154,11 @@ private struct Streams {
     cleaner.plays(false)
     #expect(out.withLock { $0 } == 320)
 }
+
+/// The service of macOS that hands Volaire what the Mac plays looks like an app that records. It passed for a call.
+@Test func onlyWhileVolaireListensToTheMacIsItsServiceNoCall() {
+    let service = "com.apple.replayd", now = Date()
+    #expect(!OtherSound.isOurs(service, now: now + 60))
+    Playback.listens(for: 3)
+    #expect(OtherSound.isOurs(service, now: now + 1) && !OtherSound.isOurs(service, now: now + 9) && !OtherSound.isOurs("us.zoom.xos", now: now + 1))
+}

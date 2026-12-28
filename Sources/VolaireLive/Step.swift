@@ -89,6 +89,9 @@ public enum Step: Equatable, Sendable {
     /// The exact text of the front window, or only the parts around these words.
     case gather(String)
     case wait(Double)
+    case draw(Drawing)
+    /// Takes away everything that was drawn.
+    case clear
     case note(String)
     case say(String)
     case ask(String)
@@ -98,7 +101,7 @@ public enum Step: Equatable, Sendable {
     public var acts: Bool {
         switch self {
         case .click, .hover, .drag, .scroll, .type, .press, .open, .menu: true
-        case .look, .gather, .wait, .note, .say, .ask, .done: false
+        case .look, .gather, .wait, .draw, .clear, .note, .say, .ask, .done: false
         }
     }
 
@@ -240,6 +243,13 @@ public enum Step: Equatable, Sendable {
         case "wait":
             let seconds = trimmed.split(separator: " ").first.flatMap { Double($0.filter { $0.isNumber || $0 == "." }) } ?? 5
             return .wait(min(max(seconds, 0.2), 60))
+        case "clear", "erase":
+            // It must not look as if something in an app had been emptied.
+            guard ["", "all", "everything", "drawing", "drawings", "the drawing", "the drawings"].contains(trimmed.lowercased()) else {
+                throw Unreadable(reason: "clear takes away your own drawings and nothing else. To empty a field: click it, press cmd+a, press delete")
+            }
+            return .clear
+        case let name where Drawing.Shape(rawValue: name) != nil: return .draw(try drawing(Drawing.Shape(rawValue: name)!, trimmed))
         case "note": return .note(try needed(trimmed, "note"))
         case "say": return .say(try needed(trimmed, "say"))
         case "ask": return .ask(try needed(trimmed, "ask"))
@@ -264,6 +274,33 @@ public enum Step: Equatable, Sendable {
         let right = held.remove(.control) != nil || words.contains("right")
         return .click(spot, button: right ? .right : .left, count: words.contains("double") ? 2 : words.contains("triple") ? 3 : 1,
                       target: spot.name ?? scan.remainder, with: held)
+    }
+
+    /// Reads what follows `circle`, `arrow` and the like: a colour, places, and words for the shapes that have some.
+    private static func drawing(_ shape: Drawing.Shape, _ text: String) throws -> Drawing {
+        var scan = Scan(text), drawing = Drawing(shape, [])
+        while let word = scan.word(where: { $0 == "filled" || Drawing.Tint($0) != nil }) {
+            if word == "filled" { drawing.filled = true } else { drawing.tint = Drawing.Tint(word) }
+        }
+        guard let first = scan.place() else { throw Unreadable(reason: "\(shape.rawValue) needs X,Y, or a name in quotes") }
+        drawing.spots = [first]
+        switch shape {
+        case .circle, .box, .underline:
+            defer { if !drawing.filled { drawing.text = unescape(scan.remainder) } }
+            guard first.name == nil else { break }
+            guard let size = scan.spot(), size.x > 0, size.y > 0 else { throw Unreadable(reason: "\(shape.rawValue) needs X,Y WIDTH,HEIGHT, or a name in quotes") }
+            drawing.size = CGSize(width: size.x, height: size.y)
+        case .arrow, .line, .curve:
+            // What follows the end of an arrow are its words, even if they begin with a number or a quote.
+            while drawing.spots.count < (shape == .arrow ? 2 : Drawing.most), let next = { scan.skip("to"); return scan.place() }() { drawing.spots.append(next) }
+            guard drawing.spots.count > 1 else { throw Unreadable(reason: "\(shape.rawValue) needs at least two places") }
+            // A picture is made of filled parts, and words behind one of them only say which part it is.
+            if shape == .arrow { drawing.text = unescape(scan.remainder) }
+        case .label, .point:
+            drawing.text = unescape(scan.remainder)
+            guard shape == .point || !drawing.text.isEmpty else { throw Unreadable(reason: "label needs X,Y TEXT") }
+        }
+        return drawing
     }
 
     private static func unescape(_ text: String) -> String {
@@ -302,6 +339,14 @@ public enum Step: Equatable, Sendable {
             if rest.lowercased().hasPrefix(word + " ") { text = rest.dropFirst(word.count) }
         }
 
+        /// The next word, if it is one of those.
+        mutating func word(where fits: (String) -> Bool) -> String? {
+            let rest = text.drop(while: \.isWhitespace), word = rest.prefix { !$0.isWhitespace }
+            guard fits(word.lowercased()) else { return nil }
+            text = rest.dropFirst(word.count)
+            return word.lowercased()
+        }
+
         mutating func place() -> Spot? {
             let rest = text.drop(while: \.isWhitespace)
             guard let open = rest.first, let closing = Self.quotes[open] else { return spot() }
@@ -334,7 +379,8 @@ public enum Step: Equatable, Sendable {
             let digits = rest.prefix { $0.isASCII && ($0.isNumber || $0 == ".") }
             guard let value = Double(digits), value.isFinite else { return nil }
             text = rest.dropFirst(digits.count)
-            return value
+            // No screen is that large, and a whole number could not hold it later.
+            return min(value, 1_000_000)
         }
     }
 }

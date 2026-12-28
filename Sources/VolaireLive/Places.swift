@@ -130,6 +130,17 @@ enum Places {
     static func isMessaging(_ target: Target) -> Bool { isMail(target) || isChat(target) || isSocial(target) }
     static func isDocument(_ target: Target) -> Bool { at(target, documentPages) }
     static func isChatPage(_ target: Target) -> Bool { at(target, chatPages) }
+    /// A chat with nobody at the other end, so nobody sees what is opened there.
+    static func isAssistant(_ target: Target) -> Bool {
+        ["com.openai.chat", "com.anthropic.claudefordesktop"].contains(target.bundle) || on(target, ["chatgpt.com", "claude.ai", "gemini.google.com"])
+    }
+    /// Whether opening something here stays between the user and their Mac. Opening a message tells whoever sent it,
+    /// and with money or a sign-in a plain word can mean anything. A browser that does not say which page it shows could be on any of these.
+    static func isQuiet(_ target: Target) -> Bool {
+        if isBrowser(target.bundle), target.page.isEmpty { return false }
+        if isAssistant(target) || at(target, ["reddit.com", "old.reddit.com"]) && !Address.holdsMessages(target.page) { return true }
+        return !isMessaging(target) && !handlesMoney(target) && !letsIn(target) && !Address.holdsMessages(target.page)
+    }
     static func isCodeHost(_ target: Target) -> Bool { on(target, ["github.com", "gitlab.com", "bitbucket.org"]) }
 
     /// What is deleted here is gone.
@@ -365,6 +376,14 @@ enum Places {
     static func pressable(_ role: String) -> Bool {
         ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXDisclosureTriangle", "AXMenuBarItem"].contains(role)
     }
+
+    /// A row or a text in an app of Apple's in which a click on one only selects it or shows what is in it.
+    /// In others the same roles switch a lamp, open a gate, answer a message or control another device.
+    static func listsItsOwn(_ target: Target) -> Bool {
+        lists.contains(where: target.bundle.hasPrefix) && (isList(target.role) || ["AXStaticText", "AXImage"].contains(target.role))
+    }
+    private static let lists = ["com.apple.finder", "com.apple.Notes", "com.apple.reminders", "com.apple.Photos", "com.apple.iBooksX", "com.apple.systempreferences", "com.apple.Dictionary", "com.apple.freeform",
+                                "com.apple.iCal", "com.apple.Preview", "com.apple.Maps", "com.apple.weather", "com.apple.AddressBook", "com.apple.TextEdit", "com.apple.iWork.", "com.apple.FontBook"]
 
     /// Clicking these selects something or shows another view, whatever they are called.
     static func onlySelects(_ target: Target) -> Bool {

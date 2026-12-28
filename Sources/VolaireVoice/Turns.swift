@@ -8,9 +8,11 @@ public struct Words: Equatable, Sendable {
     public var tongue: Int
     /// How many of these words there were at each pause before this one, if that is known. Another language has other words.
     public var breaks: [Int]?
+    /// There may have been a “no” as well. It was most likely a noise, so it is in neither text, but it matters after a yes.
+    public var mayBeNo: Bool
 
-    public init(_ text: String, other: String? = nil, tongue: Int = 0, breaks: [Int]? = nil) {
-        (self.text, self.other, self.tongue, self.breaks) = (text, other, tongue, breaks)
+    public init(_ text: String, other: String? = nil, tongue: Int = 0, breaks: [Int]? = nil, mayBeNo: Bool = false) {
+        (self.text, self.other, self.tongue, self.breaks, self.mayBeNo) = (text, other, tongue, breaks, mayBeNo)
     }
 
     /// The same words are the same, however they were said.
@@ -56,7 +58,13 @@ public struct Written: Equatable, Sendable {
 
 /// What one language makes of the words being said.
 private struct Hearing: Sendable {
-    private(set) var first: [String] = [], second: [String] = []
+    /// Something it settled. `isAlone`: a word or two and nothing else, right after it began anew. That can be a noise.
+    struct Piece: Sendable {
+        var text: String, from: Double, to: Double, sure: Double, isAlone: Bool, counts: Bool
+        /// The two do not agree exactly on when a word was said.
+        func isIn(_ part: ClosedRange<Double>) -> Bool { from < part.upperBound + 0.25 && to > part.lowerBound - 0.25 }
+    }
+    private(set) var first: [Piece] = [], second: [String] = []
     private(set) var firstOpen = "", secondOpen = ""
     private var letters = 0.0, weight = 0.0
     /// How many words there were at each pause before this one, and at this one.
@@ -64,33 +72,77 @@ private struct Hearing: Sendable {
     var settledUntil = 0.0
     /// The same for the second hearing, once there is one.
     var secondUntil: Double?
+    /// Nothing has been settled since the recogniser began anew.
+    private var isFresh = true
+    /// How much there was at the pause before the newest sound, in words and in pieces of the second hearing.
+    private var before = (words: 0, second: 0), newest = (words: 0, second: 0)
 
-    mutating func wrote(_ new: Written, _ text: String) {
+    /// `least` is how sure it has to be of a word or two on their own.
+    mutating func wrote(_ new: Written, _ text: String, least: Double) {
         if new.source == .second {
+            // It writes a dot for a sound that is no word.
+            let text = text.contains { $0.isLetter || $0.isNumber } ? text : ""
             if new.settled { secondOpen = ""; if !text.isEmpty { second.append(text) } } else { secondOpen = text }
             secondUntil = max(secondUntil ?? 0, new.settledUntil)
         } else {
             if new.settled {
                 firstOpen = ""
-                if !text.isEmpty { first.append(text); letters += Double(text.count); weight += Double(text.count) * (new.sure ?? 0.6) }
+                if !text.isEmpty {
+                    // The word that the recogniser began anew can come late, and then only the silence before tells.
+                    let isAlone = (isFresh || new.from > (first.last?.to ?? 0) + 0.3) && Turns.isScrap(text, short: true), counts = !isAlone || new.sure ?? 1 >= least
+                    first.append(Piece(text: text, from: new.from, to: new.to, sure: new.sure ?? 0.6, isAlone: isAlone, counts: counts))
+                    if counts {
+                        letters += Double(text.count)
+                        weight += Double(text.count) * (new.sure ?? 0.6)
+                        isFresh = false
+                    }
+                }
             } else { firstOpen = text }
             settledUntil = max(settledUntil, new.settledUntil)
         }
     }
 
+    /// Until where it was asked to settle its words, while it has not.
+    var cut: Double?
+    /// Everything up to the cut is settled, and what comes now is read by itself. A guess that is still open was taken back.
+    mutating func begin(_ until: Double) {
+        guard let cut, until >= cut else { return }
+        if isGuess { firstOpen = "" }
+        (self.cut, isFresh) = (nil, true)
+    }
+
     /// `isNew`: there was sound since the last one. Otherwise only the words were put right.
     mutating func pauses(isNew: Bool) {
         if isNew, let pause, breaks.last != pause { breaks.append(pause) }
-        pause = text.split(whereSeparator: \.isWhitespace).count
+        if isNew { before = newest }
+        let count = text.split(whereSeparator: \.isWhitespace).count
+        // The sound since then was a breath or a key. What the second hearing makes of it is no word either.
+        if before.words > 0, count == before.words { (second, secondOpen) = (Array(second.prefix(before.second)), "") }
+        (pause, newest) = (count, (count, second.count))
     }
 
     mutating func clear() { self = Hearing(settledUntil: settledUntil, secondUntil: secondUntil) }
 
     init(settledUntil: Double = 0, secondUntil: Double? = nil) { (self.settledUntil, self.secondUntil) = (settledUntil, secondUntil) }
 
-    var text: String { Turns.join(first + [firstOpen]) }
+    /// A guess that is most often a breath. It counts once it is settled or grows. The recogniser takes many of them back without a word.
+    var isGuess: Bool { isFresh && !firstOpen.isEmpty && Turns.isScrap(firstOpen, short: true) }
+    private var open: String { isGuess ? "" : firstOpen }
+    var text: String { Turns.join(first.filter(\.counts).map(\.text) + [open]) }
+    /// Everything it settled, however unsure it was.
+    var raw: String { Turns.join(first.map(\.text)) }
+    /// The words so far, without a “no” on its own that it is less sure of. For the sound of `part`, everything it wrote counts.
+    func text(certain: Double, part: ClosedRange<Double>? = nil) -> String {
+        Turns.join(first.filter { $0.counts && !($0.isAlone && $0.sure < certain && Turns.isBreath($0.text)) || part.map($0.isIn) == true }.map(\.text) + [open])
+    }
+    /// A “no” that may have been said and is left out.
+    func mayBeNo(from least: Double, to certain: Double) -> Bool { first.contains { $0.isAlone && (least..<certain).contains($0.sure) && Turns.isBreath($0.text) } }
+    /// Everything it wrote for this part of the sound, however unsure it was.
+    func heard(_ part: ClosedRange<Double>) -> String { Turns.join(first.filter { $0.isIn(part) }.map(\.text)) }
+    /// What it wrote after this time, if that is a stop.
+    func stops(after time: Double) -> [ReadWord] { first.filter { $0.from > time && Turns.isStop($0.text) }.map { ReadWord($0.text, from: $0.from, to: $0.to, sure: $0.sure) } }
     var again: String { Turns.join(second + [secondOpen]) }
-    var isEmpty: Bool { first.isEmpty && firstOpen.isEmpty }
+    var isOpen: Bool { !open.isEmpty }
     /// Whether anything of it is settled.
     var hasSettled: Bool { letters > 0 }
     /// How sure it is of all settled words together.
@@ -119,8 +171,20 @@ public struct Turns: Sendable {
         public var wait = 3.0
         /// How much surer another language has to be before its words count instead. The wrong one was never above 0.3 in our tests, and the right one never below 0.5.
         public var lead = 0.15
+        /// The same for a word or two. An English “yes” was “yer” in Turkish and 0.16 ahead, and Turkish words were at least 0.18 ahead.
+        public var shortLead = 0.17
         /// Words of the other language alone, less sure than this, are a noise and not speech.
         public var sure = 0.4
+        /// After a pause, the recogniser begins anew and writes “no” for a breath, a hum or a key. It was never above 0.5 sure of that in our tests,
+        /// and never below 0.9 of a word that was said. One or two words on their own have to be this sure.
+        public var alone = 0.65
+        /// So sure dictation has to be of a “no” that the reader did not hear, or of a short word that the reader heard differently.
+        /// It was at most 0.89 sure of a noise, and at least 0.95 of nearly every short word that was said.
+        public var certain = 0.93
+        /// So sure it has to be of a “no” for a yes before it not to count. It was less sure of nearly every noise.
+        public var doubt = 0.5
+        /// How often the reader starts over while someone speaks, in seconds.
+        public var again = 0.2
         public init() {}
     }
 
@@ -153,9 +217,15 @@ public struct Turns: Sendable {
     private var broke: Double?
     /// Set when the recogniser should settle everything up to this time. Whoever reads it sets it to nil.
     public var settle: Double?
+    /// The language that somebody better reads, if there is one, and what they make of this sentence. The recogniser knows the names, and takes over when the reader fails.
+    private var reader: Int?
+    private let names: [Script.Name]
+    private var script: Script?
 
-    public init(_ limits: Limits = Limits(), tongues: Int = 1) {
+    public init(_ limits: Limits = Limits(), tongues: Int = 1, reader: Int? = nil, names: [String] = []) {
         self.limits = limits
+        self.names = names.map(Script.Name.init)
+        self.reader = reader.flatMap { $0 < tongues ? $0 : nil }
         hearings = Array(repeating: Hearing(), count: max(1, tongues))
     }
 
@@ -176,6 +246,8 @@ public struct Turns: Sendable {
             quietSince = time
             if loudFor >= 0.08, !speaking {
                 (speaking, began, told, changed) = (true, from, false, time)
+                // Words often begin softly.
+                if reader != nil { script = Script(from: max(0, from - 0.4)) }
                 heard.append(.began)
             }
         } else if time - quietSince > 0.15 { loudFor = 0 }
@@ -183,17 +255,24 @@ public struct Turns: Sendable {
         return heard + advance()
     }
 
-    private var hasWords: Bool { hearings.contains { !$0.isEmpty } }
+    private var hasWords: Bool { hearings.indices.contains { !text($0).isEmpty } }
     /// Everything up to here is settled, in every language.
     private var settledUntil: Double { hearings.map(\.settledUntil).min() ?? 0 }
-    private var isOpen: Bool { hearings.contains { !$0.firstOpen.isEmpty } }
+    private var isOpen: Bool { hearings.contains(where: \.isOpen) }
 
     /// Every sentence is heard in each language, and only one of them makes sense of it.
     private mutating func choose() {
         guard hearings.count > 1 else { return }
-        let before = hearings[home]
+        if let reader, let script, script.sure >= 0.85 { return tongue = reader }
+        // “Yes” was “yes” to both of them, and dictation was still surer of a Turkish “yer”. A stop is never overruled like that.
+        if let reader, let script, !script.isForeign, Script.isSame(script.raw, hearings[reader].raw), hearings.indices.allSatisfy({ $0 == reader || !Self.isStop(hearings[$0].text) }) { return tongue = reader }
+        let before = hearings[home], isLate = asked.map { time - $0.at > limits.wait } ?? false
         tongue = home
-        for (index, one) in hearings.enumerated() where one.sure > hearings[tongue].sure && one.sure > before.sure + limits.lead && one.sure >= limits.sure {
+        // It has a short word too, and says in a moment how sure it is.
+        if before.isGuess || before.isOpen && !before.hasSettled && Self.isShort(before.text), !isLate { return }
+        let isShort = Self.isShort(before.text)
+        for (index, one) in hearings.enumerated() where one.sure > hearings[tongue].sure && one.sure >= limits.sure
+            && one.sure > before.sure + (isShort && !Self.isStop(one.text) ? limits.shortLead : limits.lead) {
             tongue = index
         }
     }
@@ -206,9 +285,9 @@ public struct Turns: Sendable {
             let silence = time - max(quietSince, began)
             if silence < limits.pause { asked = nil } else if asked == nil {
                 asked = (time, time)
-                if settledUntil < quietSince { settle = time }
+                if settledUntil < quietSince { cut() }
             }
-            let isOver = silence > limits.patience && settledUntil >= quietSince || silence > limits.wait
+            let isOver = (isRead || silence > limits.end) && silence > (hearings.contains(where: \.isGuess) ? limits.end : limits.patience) && settledUntil >= quietSince || silence > limits.wait
             // Nothing is held up that long. Words that come later still count.
             guard isOver || !told && time - began > 1.6 else { return [] }
             defer { if isOver { reset() } else { told = true } }
@@ -221,18 +300,20 @@ public struct Turns: Sendable {
         }
         if asked == nil {
             asked = (time, time)
-            if settledUntil < quietSince || isOpen { settle = time }
+            if settledUntil < quietSince || isOpen { cut() }
         }
         guard let asked else { return [] }
         let settled = isSettled(asked), late = time - asked.at
         if settled || late > limits.patience {
             choose()
             for index in hearings.indices { hearings[index].pauses(isNew: broke != quietSince) }
+            if let broke, broke != quietSince { script?.pauses.append(broke) }
+            if isRead, let until = script?.until { script?.rest(at: min(quietSince + 0.15, until)) }
             broke = quietSince
             let words = words
-            // Only another language made anything of it, and is not sure at all.
+            // Only another language made anything of it, and is not sure at all, or has not settled it yet.
             if words.text.isEmpty {
-                guard quiet >= limits.end else { return [] }
+                guard quiet >= limits.end, !isOpen && !hearings.contains(where: \.isGuess) || late > limits.wait else { return [] }
                 defer { reset() }
                 return told ? [] : [.nothing]
             }
@@ -240,20 +321,33 @@ public struct Turns: Sendable {
             if words.text != paused?.text { heard.append(.paused(words)) }
             paused = words
         }
-        if let paused, settled || late > limits.wait, quiet >= (Self.asksForMore(paused.text) && paused.other?.hasSuffix("?") != true ? limits.openEnd : limits.end) {
+        // Only dictation may have heard the “no” after a yes.
+        let isHeard = settled && hearings[tongue].settledUntil >= min(asked.until, quietSince)
+        if let paused, isHeard || late > limits.wait, quiet >= (Self.asksForMore(paused.text) && paused.other?.hasSuffix("?") != true ? limits.openEnd : limits.end) {
             heard.append(.ended(paused))
             reset()
         }
         return heard
     }
 
+    /// Asks for final words. After that, every recogniser begins anew.
+    private mutating func cut() {
+        settle = time
+        for index in hearings.indices { hearings[index].cut = time }
+    }
+
     private func isSettled(_ asked: (until: Double, at: Double)) -> Bool {
         let until = min(asked.until, quietSince)
-        guard hearings[tongue].settledUntil >= until, hearings[tongue].firstOpen.isEmpty else { return false }
+        if tongue == reader, let script {
+            guard isRead else { return false }
+            // Dictation is only there for names then, unless this may be the wrong language, or is so short that both have to hear it.
+            if hearings.count < 2 && script.count > 2 || script.sure >= 0.85, time - asked.at > 0.08 { return true }
+        }
+        guard hearings[tongue].settledUntil >= until, !hearings[tongue].isOpen else { return false }
         // They come at nearly the same time, and are worth no more than that. Only if this may be the wrong language, the other one is worth more.
         let isLikely = hearings.count < 2 || hearings[tongue].sure >= limits.sure
         return isLikely && time - asked.at > 0.35 || hearings.allSatisfy { one in
-            one.settledUntil >= until && one.firstOpen.isEmpty && one.secondUntil.map { $0 >= until && one.secondOpen.isEmpty } ?? true
+            one.settledUntil >= until && !one.isOpen && one.secondUntil.map { $0 >= until && one.secondOpen.isEmpty } ?? true
         }
     }
 
@@ -262,6 +356,7 @@ public struct Turns: Sendable {
         let goesOn = time - quietSince < 0.15
         (speaking, told, began, loudFor) = (goesOn, goesOn, time, 0)
         for index in hearings.indices { hearings[index].clear() }
+        script = goesOn && reader != nil ? Script(from: time) : nil
         home = tongue
         (shown, asked, paused, broke) = ("", nil, nil, nil)
     }
@@ -276,23 +371,31 @@ public struct Turns: Sendable {
         guard hearings.indices.contains(new.tongue) else { return [] }
         switch new.source {
         case .second:
-            hearings[new.tongue].wrote(new, counts ? text : "")
+            hearings[new.tongue].wrote(new, counts ? text : "", least: limits.alone)
             return []
         case .both:
             for index in hearings.indices {
                 hearings[index].settledUntil = max(hearings[index].settledUntil, new.settledUntil)
                 hearings[index].secondUntil = hearings[index].secondUntil.map { max($0, new.settledUntil) }
+                hearings[index].begin(new.settledUntil)
             }
             return speaking && hasWords ? advance() : []
         case .first:
-            let before = hearings[new.tongue].text
-            hearings[new.tongue].wrote(new, counts ? text : "")
+            let before = self.text(new.tongue)
+            hearings[new.tongue].wrote(new, counts ? text : "", least: limits.alone)
+            if new.settled { hearings[new.tongue].begin(new.settledUntil) }
             // Settling words can change them. That is no sign that someone still speaks. New words in any language are one.
-            if asked == nil || !new.settled, speaking, hearings[new.tongue].text != before { changed = time }
+            if asked == nil || !new.settled, speaking, self.text(new.tongue) != before { changed = time }
         }
         // In a long sentence, parts are settled on the way. They tell the language early.
-        if new.settled, counts, hearings[home].hasSettled || hearings[home].isEmpty { choose() }
-        let now = hearings[tongue].text
+        if new.settled, counts, hearings[home].hasSettled || self.text(home).isEmpty { choose() }
+        return show()
+    }
+
+    private mutating func show() -> [Heard] {
+        // Half a sentence in another language looks like nonsense here. It is known at the next pause.
+        let isNonsense = tongue == reader && hearings.count > 1 && script?.isForeign == true
+        let now = isNonsense ? "" : text(tongue)
         guard speaking, now != shown, !now.isEmpty else { return speaking && hasWords ? advance() : [] }
         shown = now
         // The sound went on without words for a while, so whoever listens has been told that it was nothing.
@@ -309,8 +412,76 @@ public struct Turns: Sendable {
         return words.text.isEmpty ? [.nothing] : [.ended(words)]
     }
 
+    // MARK: The reader
+
+    /// The sound that is worth reading now. Nil when all of it has been read, or was a moment ago.
+    public var unread: Range<Double>? {
+        guard speaking, reader != nil, let script else { return nil }
+        // The end of a word is quiet, so it waits a moment for it, and is there before the pause counts.
+        if time - quietSince >= 0.2 { return script.until < quietSince + 0.2 ? script.from..<time : nil }
+        // Without a word so far, it is most likely music.
+        let wait = script.until - script.from > 2 && script.count == 0 ? 0.5 : limits.again
+        return time - script.until >= wait && time - script.from > 0.45 ? script.from..<time : nil
+    }
+    /// The sound before this is not needed any more.
+    public var needs: Double { min(time - 1, script?.from ?? time) }
+
+    /// What the reader made of the sound in `part`. The times of the words count from the start of all sound.
+    public mutating func read(_ words: [ReadWord], in part: Range<Double>) -> [Heard] {
+        // Another sentence may have begun since.
+        guard speaking, let reader, script?.from == part.lowerBound, part.upperBound > script?.until ?? 0 else { return [] }
+        let before = text(reader)
+        script?.read(words.filter { word in loud.contains { $0.from < word.to + 0.3 && $0.to > word.from - 0.3 } }, until: part.upperBound)
+        if asked == nil, text(reader) != before { changed = time }
+        return show()
+    }
+
+    /// It does not work, so dictation has to do.
+    public mutating func stopReading() { (reader, script) = (nil, nil) }
+    /// It was not ready before. It begins with the next sentence.
+    public mutating func startReading(_ tongue: Int) { if hearings.indices.contains(tongue) { reader = tongue } }
+
+    /// The reader knows everything that was said before the silence. With music there is none, and then it is the moment when no words had come for a while.
+    private var isRead: Bool { script.map { $0.until >= min(quietSince + 0.15, asked?.until ?? .infinity) } ?? true }
+
+    private var readWords: [ReadWord]? {
+        guard let reader, let script, script.until > script.from else { return nil }
+        let mine = hearings[reader], isLate = asked.map { time - $0.at > limits.patience } ?? false
+        // It does not answer any more, and half a request must not pass for all of it.
+        if isLate, !isRead, !mine.text.isEmpty { return nil }
+        let words = Script.name(script.words(whole: isRead || isLate, heard: mine.heard), from: mine.text, names: names)
+        return words + (words.last.map { mine.stops(after: $0.to + 0.1) } ?? [])
+    }
+
+    /// What dictation made of a short sentence, when that is worth more. The reader needs a whole one: it misses one “yes” in five, and “wait” can become “Wade”.
+    private func short(instead read: [ReadWord]) -> String? {
+        guard let mine = reader.map({ hearings[$0] }), read.count < 3, Self.isShort(mine.text) else { return nil }
+        let least = read.isEmpty && !Self.isBreath(mine.text) ? limits.alone : limits.certain
+        // A stop counts even when it is unsure of it, unless the reader is sure of something else.
+        let isStop = Self.isStop(mine.text) && (mine.sure >= limits.alone || read.allSatisfy { $0.sure < 0.9 })
+        return mine.sure >= least || isStop ? mine.text(certain: limits.certain) : nil
+    }
+
+    /// What was said, as far as it is known in this language.
+    private func text(_ tongue: Int) -> String {
+        guard tongue == reader, let words = readWords else { return hearings[tongue].text }
+        let text = short(instead: words) ?? Self.join(words.map(\.text))
+        return Self.isFiller(text) ? "" : text
+    }
+
     private var words: Words {
-        let mine = hearings[tongue], text = mine.text
+        var words = written
+        words.mayBeNo = hearings[tongue].mayBeNo(from: limits.doubt, to: limits.certain)
+        return words
+    }
+    private var written: Words {
+        let mine = hearings[tongue], text = text(tongue)
+        if tongue == reader, let script, let read = readWords {
+            // Whichever of the two it was, the other one is the second hearing. What was said alone can be an answer, and then even a doubt matters.
+            let mineToo = read.first.map { mine.text(certain: limits.certain, part: read.count < 3 ? $0.from...max($0.from, read.last!.to) : nil) } ?? ""
+            let other = !read.isEmpty && text == Self.join(read.map(\.text)) ? mineToo : script.raw
+            return Words(text, other: other.isEmpty || Script.isSame(other, text) ? nil : other, tongue: tongue, breaks: script.breaks(read))
+        }
         // Where two languages are nearly as sure, the sentence can be a mix of them.
         let near = hearings.enumerated().first { $0.offset != tongue && $0.element.sure >= limits.sure && $0.element.sure > mine.sure - limits.lead }?.element.text ?? ""
         let other = mine.again.isEmpty ? near : mine.again
@@ -323,6 +494,19 @@ public struct Turns: Sendable {
     static func plain(_ text: String) -> String {
         text.lowercased().filter { $0.isLetter || $0.isNumber }
     }
+
+    /// A word or two, or only very short ones. A stop is never one that may be left out.
+    static func isScrap(_ text: String, short: Bool = false) -> Bool {
+        let words = text.split(whereSeparator: \.isWhitespace).map { plain(String($0)) }.filter { !$0.isEmpty }
+        return words.count < 3 && !(short && words.contains { $0.count > 3 }) && !words.contains(where: stops.contains)
+    }
+    static func isStop(_ text: String) -> Bool { isShort(text) && text.split(whereSeparator: \.isWhitespace).contains { stops.contains(plain(String($0))) } }
+    private static let stops: Set<String> = ["stop", "dur", "cancel", "wait", "bekle"]
+    /// What dictation writes for a breath, a hum or a key.
+    static func isBreath(_ text: String) -> Bool { text.split(whereSeparator: \.isWhitespace).allSatisfy { ["no", "oh", "o", "0"].contains(plain(String($0))) } }
+    /// Nobody asks for anything with these alone, whether they were said or not.
+    private static func isFiller(_ text: String) -> Bool { text.split(whereSeparator: \.isWhitespace).allSatisfy { ["oh", "uh", "um", "uhm", "ah", "er", "well"].contains(plain(String($0))) } }
+    private static func isShort(_ text: String) -> Bool { (1...3).contains(text.split(whereSeparator: \.isWhitespace).count) }
 
     /// Nobody ends a request with one of these words.
     static func asksForMore(_ text: String) -> Bool {

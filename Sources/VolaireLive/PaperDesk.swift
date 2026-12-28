@@ -57,6 +57,14 @@ public final class PaperDesk: World, @unchecked Sendable {
     public func focus(submitting: Bool) async -> Target { Target(app: state.withLock { $0.app }, role: "AXTextField") }
     public func selection(at point: CGPoint) async -> Target? { Target() }
     public func release() {}
+    public func draw(_ sketch: Sketch) async {}
+    public func clear() async {}
+    public func giveBack() {}
+    public var drawings: Int { get async { 0 } }
+    public func room(for size: CGSize, near anchor: CGPoint, in bounds: CGRect, avoiding: [CGRect]) async -> CGRect? { nil }
+    public func brightness(in area: CGRect) async -> Double? { nil }
+    public func application(_ name: String) async -> URL? { nil }
+    public var openable: [String: String]? { nil }
     public func perform(_ step: Step, at points: [CGPoint]) async throws -> pid_t? {
         log("\(step)")
         guard case .open(let name) = step else {

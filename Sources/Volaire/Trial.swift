@@ -58,12 +58,24 @@ enum Trial {
         var out: String
         var setup: LiveSetup?
         var tasks: [Task]
-        /// Fixed replies in place of ChatGPT, to test the app without a sign-in.
+        /// Fixed replies in place of ChatGPT, to test the app without a sign-in. One that starts with “answer ” is words, the others are steps.
         var replies: [String]?
         /// Seconds the user must have been away from the mouse and keyboard before each task.
         var idle: Double?
         /// Seconds between tasks, for looking at the outcome.
         var rest: Double?
+    }
+
+    /// Opens the newest build that is made for use, next to this one.
+    static func handOver() {
+        let root = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let builds = (try? FileManager.default.contentsOfDirectory(at: root.appending(path: "dist"), includingPropertiesForKeys: nil)) ?? []
+        let newest = builds.filter { $0.lastPathComponent.wholeMatch(of: #/\d+\.\d+/#) != nil }
+            .max { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedAscending }
+        guard let app = newest?.appending(path: "Volaire.app") else { return }
+        let done = DispatchSemaphore(value: 0)
+        NSWorkspace.shared.openApplication(at: app, configuration: .init()) { _, _ in done.signal() }
+        _ = done.wait(timeout: .now() + 5)
     }
 
     nonisolated static let plan: Plan? = {
@@ -83,6 +95,19 @@ enum Trial {
         let left = OSAllocatedUnfairLock(initialState: replies)
         return { _ in
             let reply = left.withLock { $0.isEmpty ? "done nothing left" : $0.removeFirst() }
+            // “answer It was May.” comes as words, a few at a time, like the real ones.
+            if reply.hasPrefix("answer ") {
+                return AsyncThrowingStream { sink in
+                    Task {
+                        for word in reply.dropFirst(7).split(separator: " ", omittingEmptySubsequences: false) {
+                            try? await Task.sleep(for: .milliseconds(30))
+                            sink.yield(.words(word + " ", final: true))
+                        }
+                        sink.yield(.finished(LiveUsage()))
+                        sink.finish()
+                    }
+                }
+            }
             return AsyncThrowingStream { sink in
                 sink.yield(.call(id: UUID().uuidString))
                 sink.yield(.commands(reply))
@@ -97,7 +122,7 @@ enum Trial {
     nonisolated private static let spoken = OSAllocatedUnfairLock(initialState: (start: 0.0, end: 0.0))
 
     static var voice: Voice {
-        let voice = Voice(defaults: UserDefaults(suiteName: "app.volaire.trial") ?? .standard, othersSound: { OtherSound() }) {
+        let voice = Voice(defaults: UserDefaults(suiteName: "app.volaire.trial") ?? .standard, othersSound: { OtherSound() }, ear: {
             let ear = OSAllocatedUnfairLock<[Double]>(initialState: [])
             let file = try FileEar(lines.map { .init(URL(fileURLWithPath: $0.file), after: $0.after ?? 0.3) }, silence: 600) {
                 let start = CACurrentMediaTime(), ends = ear.withLock { $0 }
@@ -106,7 +131,7 @@ enum Trial {
             }
             ear.withLock { $0 = file.ends }
             return file
-        }
+        })
         voice.trace = log
         return voice
     }
@@ -163,6 +188,7 @@ enum Trial {
         }
         await desktop.studio.resumed()
         guard desktop.studio.signedIn else { return log("abort", "not signed in") }
+        if #available(macOS 26, *) { log("reader", await Reader.loaded() == nil ? "missing" : "ready") }
         log("models", desktop.studio.models.map(\.id).joined(separator: " "))
         if let folder = plan.bench { return await bench(folder, desktop.studio.connection, lanes: plan.lanes ?? 1) }
         if let picture = plan.paper { return await paper(picture, plan, desktop.studio) }

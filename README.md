@@ -1,6 +1,6 @@
-# Volaire 0.12.0
+# Volaire 0.15.0
 
-It works out which words are meant for it, understands Turkish and asks less often.
+It works while you talk, hears far better and has its own pointer.
 
 This is an old version, kept to show how Volaire grew. **[Use the newest one](https://github.com/atatess/Volaire)**, which also fixes known problems of this one.
 

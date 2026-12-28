@@ -143,6 +143,10 @@ final class Playback: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         var ended = false
     }
 
+    /// Until when the service of macOS that delivers the copy is at work for Volaire. Extended while it is, so nothing can leave it on.
+    static let listensUntil = OSAllocatedUnfairLock(initialState: Date.distantPast)
+    static func listens(for seconds: Double) { listensUntil.withLock { $0 = max($0, Date() + seconds) } }
+
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
     private let queue = DispatchQueue(label: "volaire.playback", qos: .userInitiated)
     private let cleaner: Cleaner
@@ -164,6 +168,7 @@ final class Playback: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
                 let isOn = includesOwn || !OtherSound.now().playing.isEmpty
                 quiet = isOn ? 0 : quiet + 1
                 let (isRunning, hasEnded) = state.withLockUnchecked { ($0.stream != nil, $0.ended) }
+                if isRunning { Self.listens(for: 3) }
                 // A song that has just ended is often followed by the next one.
                 if isRunning, hasEnded || quiet > 20 { stop() }
                 if isOn, !isRunning || hasEnded {
@@ -196,6 +201,7 @@ final class Playback: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         (config.width, config.height) = (2, 2)
         config.minimumFrameInterval = CMTime(value: 60, timescale: 1)
         let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: config, delegate: self)
+        Self.listens(for: 5)
         guard (try? stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)) != nil, (try? await stream.startCapture()) != nil else { return false }
         let isWanted = state.withLockUnchecked { state in
             guard state.watch?.isCancelled == false else { return false }

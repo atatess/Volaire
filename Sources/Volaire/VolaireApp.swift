@@ -9,6 +9,7 @@ struct VolaireApp: App {
         let desktop = delegate.desktop
         MenuBarExtra("Volaire", systemImage: "sparkle.magnifyingglass") {
             Button("Show Volaire", action: desktop.summon)
+            Button("Show Last Answer", action: desktop.showLastAnswer).disabled(!desktop.hasLastAnswer)
             Button("Stop", action: desktop.stop)
             Divider()
             Button("Open Workspace", action: desktop.openWorkspace)
@@ -39,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #if TRIAL
     let desktop = Desktop(studio: Trial.studio, voice: Trial.voice, mind: Trial.mind)
 #else
-    let desktop = Desktop()
+    let desktop = Desktop(diary: Diary())
 #endif
 
     private var older: [NSRunningApplication] = []
