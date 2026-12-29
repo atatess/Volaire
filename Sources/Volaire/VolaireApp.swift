@@ -129,7 +129,7 @@ struct Home: View {
                         .keyboardShortcut(.cancelAction)
                 } else {
                     let onDevice = studio.page == .inspector || (studio.page == .apps ? !studio.apps.hosted : studio.engine == .local)
-                    Label(onDevice ? "On device" : (studio.signedIn ? "Using ChatGPT plan" : "Connect plan"),
+                    Label(onDevice ? "On device" : (studio.signedIn ? (studio.usesPlan ? "Using ChatGPT plan" : "Using \(studio.service)") : "Connect plan"),
                           systemImage: onDevice ? "lock" : "person.crop.circle")
                         .foregroundStyle(.secondary)
                 }
@@ -266,10 +266,10 @@ private struct Workshop: View {
                         .foregroundStyle(.secondary).lineLimit(1)
                         .help("Offline mode uses no model. You can also type Field: value.")
                 } else {
-                    Label(studio.signedIn ? "Using ChatGPT plan" : "Review text before sharing", systemImage: "hand.raised")
-                    UsageLink()
+                    Label(studio.signedIn ? (studio.usesPlan ? "Using ChatGPT plan" : "Using \(studio.service)") : "Review text before sharing", systemImage: "hand.raised")
+                    if studio.usesPlan { UsageLink() }
                     Spacer()
-                    Button(studio.signedIn ? studio.selectedModelName : "Set up ChatGPT") { studio.page = .account }
+                    Button(studio.signedIn ? studio.selectedModelName : "Set up a model") { studio.page = .account }
                         .buttonStyle(.borderless)
                 }
             }.controlSize(.small).font(.callout)

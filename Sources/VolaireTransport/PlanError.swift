@@ -25,6 +25,9 @@ public enum PlanError: LocalizedError, Equatable, Sendable {
     case timedOut
     case network
 
+    /// The service did not accept the sign-in or key.
+    public static let unauthorized = PlanError.rejected(.init(status: 401, code: nil, param: nil, requestID: nil))
+
     public var errorDescription: String? {
         switch self {
         case .invalidArgument: "The token, model or input is empty, malformed or too large."
@@ -33,10 +36,10 @@ public enum PlanError: LocalizedError, Equatable, Sendable {
         case .interrupted: "The response was interrupted before it completed."
         case .refused: "The model declined this request."
         case .emptyOutput: "The model returned no text."
-        case .invalidResponse: "OpenAI returned a response Volaire could not read."
+        case .invalidResponse: "The model service returned a response Volaire could not read."
         case .tooLarge: "The response exceeded Volaire's size limit."
-        case .timedOut: "The request to OpenAI timed out."
-        case .network: "Volaire could not reach OpenAI."
+        case .timedOut: "The request to the model service timed out."
+        case .network: "Volaire could not reach the model service."
         }
     }
 
@@ -62,12 +65,13 @@ public enum PlanError: LocalizedError, Equatable, Sendable {
         default: break
         }
         switch rejection.status {
-        case 401: return "OpenAI did not accept your sign-in. Check the ChatGPT account and granted permissions."
-        case 403: return "OpenAI did not permit this request for your account or region."
-        case 429: return "OpenAI is limiting requests. Try again later."
-        case 500, 502, 503, 504: return "OpenAI is temporarily unavailable. Try again later."
-        case let status?: return "OpenAI rejected the request (HTTP \(status))."
-        case nil: return "OpenAI reported that the response failed."
+        case 402: return "The provider reports that your balance or limit is used up."
+        case 401: return "The model service did not accept your sign-in or API key. Check it under Account."
+        case 403: return "The model service did not permit this request for your account or region."
+        case 429: return "The model service is limiting requests. Try again later."
+        case 500, 502, 503, 504: return "The model service is temporarily unavailable. Try again later."
+        case let status?: return "The model service rejected the request (HTTP \(status))."
+        case nil: return "The model service reported that the response failed."
         }
     }
 }

@@ -1,5 +1,6 @@
 import SwiftUI
 import VolaireCore
+import VolaireTransport
 
 struct UsageLink: View {
     var body: some View {
@@ -9,8 +10,15 @@ struct UsageLink: View {
 
 struct UsageReview: View {
     @Binding var usage: PlanUsage
+    var service = Studio.plan
 
     var body: some View {
+        if service == Studio.plan { plan } else {
+            choice("\(service) may charge me for this request.", .allowCredits)
+        }
+    }
+
+    private var plan: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Usage for this request").font(.headline)
@@ -32,6 +40,66 @@ struct UsageReview: View {
     }
 }
 
+/// A coding agent on this Mac, with the subscription it is signed in to.
+struct HarnessForm: View {
+    let studio: Studio
+    @AppStorage("harness") private var harness = Harness.claude
+    @AppStorage("harnessModel") private var model = ""
+    @State private var problem: String?
+
+    var body: some View {
+        Section("Claude Code, Antigravity or opencode") {
+            Text("Uses the subscription that program is signed in to on this Mac, within its limits and terms. Volaire runs the program with its own tools switched off and never reads its sign-in. While Volaire works, the company behind it receives pictures of your whole screen.")
+                .foregroundStyle(.secondary)
+            Picker("Program", selection: $harness) {
+                ForEach(Harness.allCases, id: \.self) { Text($0.isInstalled ? $0.title : "\($0.title) · not found").tag($0) }
+            }
+            TextField("Model", text: $model, prompt: Text(verbatim: harness == .claude ? "sonnet" : harness == .antigravity ? "gemini-4-neon-low" : "provider/model"))
+            if harness != .claude { Text("This program keeps its conversations on this Mac, with the pictures in them.").foregroundStyle(.secondary) }
+            if let problem { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            Button("Connect program") {
+                do {
+                    problem = nil
+                    studio.connect(to: try Provider(harness: harness, model: model))
+                } catch { problem = error.localizedDescription }
+            }
+            .disabled(model.isEmpty)
+        }
+    }
+}
+
+/// Any service with an OpenAI-compatible API, with the user's own key.
+struct ProviderForm: View {
+    let studio: Studio
+    @AppStorage("providerAddress") private var address = ""
+    @AppStorage("providerModel") private var model = ""
+    @AppStorage("providerEffort") private var effort = ""
+    @State private var key = ""
+    @State private var problem: String?
+
+    var body: some View {
+        Section("Another provider") {
+            Text("Works with any service that has an OpenAI-compatible Chat Completions API, such as OpenRouter, Anthropic, Gemini, Ollama, LM Studio or vLLM. The model has to understand pictures and call tools. While Volaire works, this provider receives pictures of your whole screen.")
+                .foregroundStyle(.secondary)
+            TextField("API address", text: $address, prompt: Text(verbatim: "https://openrouter.ai/api/v1"))
+            TextField("Model", text: $model)
+            SecureField("API key", text: $key, prompt: Text("Empty if the server needs none"))
+            TextField("Reasoning effort", text: $effort, prompt: Text("Optional, such as low"))
+            if let problem { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            Button("Connect provider") {
+                do {
+                    let provider = try Provider(base: address, model: model, effort: effort), secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard Provider.isKey(secret) else { throw Provider.Problem.key }
+                    problem = nil
+                    studio.connect(to: provider, key: secret)
+                } catch { problem = error.localizedDescription }
+            }
+            .disabled(address.isEmpty || model.isEmpty)
+            Text("The key is kept in this Mac’s Keychain. Connecting signs Volaire out of ChatGPT.").foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct Account: View {
     @Bindable var studio: Studio
     @State private var confirmForget = false
@@ -40,9 +108,9 @@ struct Account: View {
 
     var body: some View {
         Form {
-            Section("ChatGPT subscription") {
+            Section(studio.usesPlan ? "ChatGPT subscription" : "Model provider") {
                 if studio.signedIn {
-                    LabeledContent("ChatGPT plan", value: studio.probeTime == nil ? "Connected · untested" : "Connected · test passed")
+                    LabeledContent(studio.usesPlan ? "ChatGPT plan" : studio.service, value: studio.probeTime == nil ? "Connected · untested" : "Connected · test passed")
                     Picker("Model for Apps and Studio", selection: $studio.model) {
                         ForEach(studio.models) { option in Text(verbatim: option.name).tag(option.id) }
                     }
@@ -60,9 +128,9 @@ struct Account: View {
                         Spacer()
                         Button("Open Apps") { studio.page = .apps }
                     }
-                    Text("The test asks the selected model to fill a fictional field. It uses one plan request after your review and cannot operate any app.")
+                    Text("The test asks the selected model to fill a fictional field. It uses one request after your review and cannot operate any app.")
                         .foregroundStyle(.secondary)
-                    Button("Sign out", action: studio.disconnect)
+                    Button(studio.usesPlan ? "Sign out" : "Disconnect and delete key", action: studio.disconnect)
                 } else if studio.catalogPending {
                     Text("Sign-in succeeded. The model list could not load. Try again, or sign out.")
                     HStack {
@@ -71,7 +139,7 @@ struct Account: View {
                     }
                 } else {
                     Text("Connect your ChatGPT plan so Volaire can work in every app from its panel. Apps and Studio can use it too, one reviewed request at a time.")
-                    Button("Continue with ChatGPT", action: studio.signIn)
+                    Button("Continue with ChatGPT") { studio.connect(to: nil) }
                         .buttonStyle(.borderedProminent).controlSize(.large)
                     if studio.resuming {
                         Label("Reconnecting to your last sign-in…", systemImage: "arrow.clockwise").foregroundStyle(.secondary)
@@ -91,12 +159,20 @@ struct Account: View {
                         Text("Use this to switch accounts. Signing in again creates a new registration with separate usage settings. To revoke access, disconnect Volaire in ChatGPT.")
                     }
             }
-            Section("Plan usage and credits") {
-                Text("A request in the panel uses your plan for as long as it runs, up to 150 replies or 30 minutes before Volaire asks to go on. In Apps and Studio you review each request before sending. You can allow credit use, or confirm you’ve disabled it in ChatGPT. Volaire cannot see your balance, change your limits or buy credits. Check automatic top-ups in ChatGPT. No API key is used.")
+            if !studio.signedIn {
+                HarnessForm(studio: studio)
+                ProviderForm(studio: studio)
+            }
+            Section(studio.usesPlan ? "Plan usage and credits" : "Usage and cost") {
+                if studio.usesPlan {
+                Text("A request in the panel uses your plan for as long as it runs, up to 150 replies or 30 minutes before Volaire asks to go on. In Apps and Studio you review each request before sending. You can allow credit use, or confirm you’ve disabled it in ChatGPT. Volaire cannot see your balance, change your limits or buy credits. Check automatic top-ups in ChatGPT. ChatGPT needs no API key.")
                 UsageLink()
+                } else {
+                    Text("\(studio.service) bills you under its own terms. A request in the panel runs for up to 150 replies or 30 minutes before Volaire asks to go on, and every reply sends the conversation and pictures again. Volaire cannot see or limit the cost, so set a limit with the provider.")
+                }
             }
             Section("What leaves this Mac") {
-                Text("While a request from the panel runs, ChatGPT receives pictures of everything on all your displays, the names of the front app and window, and your words. That includes messages, documents and anything else in view. Volaire leaves out its own windows. Volaire does not save the pictures. While the microphone is on, this Mac listens for what is meant for Volaire. Words that may be go to ChatGPT as text, and when they sound like a request, work starts at once and is taken back if they were not. In a call or while other sound is on, it first waits for the answer. The sound itself never leaves this Mac.")
+                Text("While a request from the panel runs, \(studio.service) receives pictures of everything on all your displays, the names of the front app and window, and your words. That includes messages, documents and anything else in view. Volaire leaves out its own windows. Volaire does not save the pictures. While the microphone is on, this Mac listens for what is meant for Volaire. Words that may be go to \(studio.service) as text, and when they sound like a request, work starts at once and is taken back if they were not. In a call or while other sound is on, it first waits for the answer. The sound itself never leaves this Mac.")
                 Text("In Apps and Studio you review the exact text before every model request. Apps includes your goal, evidence, reviewed control labels, switch states and any completed steps you select. Row labels can contain text from the app. Studio includes your instruction, source text and slide fields. Those two never send pictures. Volaire does not record audio.")
                 Text("Offline mode drafts from your source on this Mac, runs fixed samples and makes direct field edits. Read visible text, Get selection and Inspector read only the apps you choose. Transfer can copy a passage into another app after your review. Send to writes to a new Keynote or TextEdit document only after you review the changes.")
                     .foregroundStyle(.secondary)
@@ -104,7 +180,7 @@ struct Account: View {
         }
         .formStyle(.grouped)
         .onChange(of: studio.signedIn) { _, connected in
-            if connected && !didExplainPlanUsage { showWelcome = true }
+            if connected && studio.usesPlan && !didExplainPlanUsage { showWelcome = true }
         }
         .alert("ChatGPT plan connected", isPresented: $showWelcome) {
             Button("Continue") { didExplainPlanUsage = true }
@@ -126,24 +202,24 @@ struct Consent: View {
         VStack(alignment: .leading, spacing: 15) {
             switch item.content {
             case let .probe(probe, model):
-                Text("Test your ChatGPT connection").font(.title2.bold())
-                Text("Using ChatGPT plan · \(model)").foregroundStyle(.secondary)
+                Text("Test your connection").font(.title2.bold())
+                Text("Using \(studio.usesPlan ? "ChatGPT plan" : studio.service) · \(model)").foregroundStyle(.secondary)
                 ScrollView {
                     Text(verbatim: probe.prompt.text).font(.system(.callout, design: .monospaced))
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
                 }.background(.background, in: .rect(cornerRadius: 9))
-                Text("This sends one fictional request to OpenAI. No windows, documents or audio are read. No action can run.")
-                UsageReview(usage: $usage)
+                Text("This sends one fictional request to \(studio.usesPlan ? "OpenAI" : studio.service). No windows, documents or audio are read. No action can run.")
+                UsageReview(usage: $usage, service: studio.service)
                 buttons("Send test once", enabled: usage.confirmed)
             case let .send(request, _, model):
                 Text("Review one request").font(.title2.bold())
-                Text("Using ChatGPT plan · \(model)").foregroundStyle(.secondary)
+                Text("Using \(studio.usesPlan ? "ChatGPT plan" : studio.service) · \(model)").foregroundStyle(.secondary)
                 ScrollView {
                     Text(verbatim: request).font(.system(.callout, design: .monospaced))
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
                 }.background(.background, in: .rect(cornerRadius: 9))
-                Text("This sends the text above to OpenAI. Remove private details before sending. You’ll see proposed changes before anything is edited.")
-                UsageReview(usage: $usage)
+                Text("This sends the text above to \(studio.usesPlan ? "OpenAI" : studio.service). Remove private details before sending. You’ll see proposed changes before anything is edited.")
+                UsageReview(usage: $usage, service: studio.service)
                 buttons("Send once", enabled: usage.confirmed)
             case .apply(let plan, _):
                 Text("Review changes").font(.title2.bold())

@@ -2,6 +2,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import VolaireAuth
 import VolaireLive
 import VolaireTransport
 import VolaireVoice
@@ -60,6 +61,9 @@ enum Trial {
         var room: String?
         var out: String
         var setup: LiveSetup?
+        /// Another provider in place of ChatGPT. Its key comes from VOLAIRE_PROVIDER_KEY, never from this file.
+        var provider: Service?
+        struct Service: Decodable { var base: String, model: String, effort: String? }
         var tasks: [Task]
         /// Fixed replies in place of ChatGPT, to test the app without a sign-in. One that starts with “answer ” is words, the others are steps.
         var replies: [String]?
@@ -91,7 +95,20 @@ enum Trial {
         }
     }()
 
-    static var studio: Studio { plan?.replies == nil ? Studio() : Studio(connection: Scripted()) }
+    static var studio: Studio {
+        if plan?.replies != nil { return Studio(connection: Scripted()) }
+        guard let service = plan?.provider else { return Studio() }
+        do {
+            let provider = try Provider(base: service.base, model: service.model, effort: service.effort ?? "")
+            let account = ProviderConnection.Account(provider: provider, key: ProcessInfo.processInfo.environment["VOLAIRE_PROVIDER_KEY"] ?? "")
+            let data = try JSONEncoder().encode(account)
+            // Only in memory, so the user's own sign-in and Keychain stay as they are.
+            return Studio(connection: ProviderConnection(plan: Scripted(), vault: ProviderVault(exists: { true }, read: { data }, write: { _ in }, delete: {})))
+        } catch {
+            print("trial: \(error)")
+            exit(64)
+        }
+    }
 
     static var mind: Mind? {
         guard let replies = plan?.replies else { return nil }

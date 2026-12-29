@@ -322,7 +322,7 @@ private struct GoalPanel: View {
                     HStack {
                         Text(verbatim: studio.selectedModelName).font(.callout.weight(.medium)).lineLimit(1)
                         Spacer()
-                        UsageLink().font(.callout)
+                        if studio.usesPlan { UsageLink().font(.callout) }
                     }
                 }
             }
@@ -452,7 +452,7 @@ private struct AppConsent: View {
             switch item.content {
             case .request, .sequenceRequest, .discoveryRequest:
                 if let request = item.request {
-                    Text("Review one ChatGPT request").font(.title2.bold())
+                    Text("Review one \(studio.service) request").font(.title2.bold())
                     Text(verbatim: request.model).foregroundStyle(.secondary)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 8) {
@@ -472,8 +472,8 @@ private struct AppConsent: View {
                             Text(verbatim: request.text).font(.system(.callout, design: .monospaced))
                         }.frame(maxWidth: .infinity, alignment: .leading).padding().textSelection(.enabled)
                     }.background(.background, in: .rect(cornerRadius: 12))
-                    Text("Only this text goes to OpenAI. Check for private information and remove it before sending.")
-                    UsageReview(usage: $usage)
+                    Text("Only this text goes to \(studio.usesPlan ? "OpenAI" : studio.service). Check for private information and remove it before sending.")
+                    UsageReview(usage: $usage, service: studio.service)
                     buttons("Send once", enabled: usage.confirmed) { session.send(item, usage: usage, via: studio) }
                 }
             case let .pageSearch(search, model):

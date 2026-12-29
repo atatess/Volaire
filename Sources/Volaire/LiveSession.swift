@@ -379,7 +379,7 @@ final class LiveSession {
         phase = .working
         // The panel of a new request still has the keyboard for a moment. That is no wait for the user.
         if was { keepTime() }
-        status = studio.signedIn ? "Looking…" : "Connecting to ChatGPT…"
+        status = studio.signedIn ? "Looking…" : "Connecting…"
         if !was {
             diary?.begin(typed: saying == nil, answering: question)
             watchUser(true)
@@ -408,7 +408,7 @@ final class LiveSession {
             guard studio.signedIn, let model = studio.models.first(where: { $0.id == wanted }) ?? LiveModel.pick(from: studio.models) else {
                 let words = request
                 saying = nil
-                end(.failed, studio.signInIssue ?? "Connect ChatGPT to start.")
+                end(.failed, studio.signInIssue ?? "Connect ChatGPT or another provider to start.")
                 if studio.error == nil { studio.error = message }
                 returned?(words)
                 return

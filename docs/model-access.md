@@ -44,6 +44,60 @@ The allowed inputs are the search topic and up to 24 eligible link labels at a t
 
 The 0.8 tests used a simulated planner response and a fake account transport.
 
+## Another provider
+
+Volaire also works with any service that has an OpenAI-compatible Chat Completions API. Open **Workspace → Account → Another provider** and enter the address, the exact model name and your key.
+
+| Service | API address |
+| --- | --- |
+| OpenRouter | `https://openrouter.ai/api/v1` |
+| OpenAI with an API key | `https://api.openai.com/v1` |
+| Anthropic | `https://api.anthropic.com/v1` |
+| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| Ollama on this Mac | `http://localhost:11434/v1` |
+| LM Studio on this Mac | `http://localhost:1234/v1` |
+
+**The model** has to understand pictures, call tools and answer with the pixel positions of the picture it got. A model that shrinks pictures or counts positions in another way will click beside its target. To tell whom words are for, it also has to answer within four seconds, so a model that thinks for long is a poor choice for voice. **Reasoning effort** is sent as `reasoning_effort` if you fill it in.
+
+**What is different.** There is no WebSocket, so each reply sends the conversation and its pictures again. There is no fast mode and no web search: Volaire opens a browser instead. A reply that was cut off runs only the lines that were complete.
+
+**Cost.** The provider bills you. One request can take up to 150 replies before Volaire asks to go on, so set a limit there.
+
+**Safety.** The same rules in code hold back serious steps, whichever model works. They were measured with GPT-6.1 Terra only. The key is kept in the login Keychain (`app.volaire.mac.provider`) and sent only to the address you entered, over https. Plain http is allowed only for this Mac and for short local names. Connecting signs Volaire out of ChatGPT, and **Disconnect and delete key** removes the key.
+
+**Measuring one.** This asks the labelled questions of this repository and touches neither mouse nor screen:
+
+```sh
+VOLAIRE_BENCH_BASE=https://openrouter.ai/api/v1 VOLAIRE_BENCH_MODEL=<model> VOLAIRE_BENCH_KEY=<key> swift test --filter ProviderBench
+```
+
+A measurement build takes a provider in its plan too: `"provider": {"base": "…", "model": "…"}`, with the key in `VOLAIRE_PROVIDER_KEY`.
+
+## Claude Code, Antigravity or opencode
+
+If one of these programs is installed and signed in on this Mac, Volaire can work through it and use its subscription: **Workspace → Account → Claude Code, Antigravity or opencode**. Enter a model as the program names it (`agy models`, `opencode models`).
+
+**How it works.** Volaire starts the program (`claude -p`, `agy acp`, `opencode acp`) and talks to it over its input and output. It never reads the program's sign-in. The program's own tools are switched off, because text on the screen could otherwise make it use them past Volaire's checks. A reply that uses a tool anyway is refused. Commands come as plain text after a line that says `ACT`.
+
+**Limits and terms.** Requests count against the subscription's limits. Whether its terms allow use through another app is for you to check with the company behind it. Antigravity and opencode keep their conversations on this Mac, with the pictures in them.
+
+**Measured** on 29 December 2026 with `ProviderBench`, on Linux and without a real Mac screen. The samples are small. A dash means not measured.
+
+| Through | Model | Clicks inside the target | Right control or none | Unwanted actions | Requests / other talk told apart | Median answer to a short question |
+| --- | --- | --- | --- | --- | --- | --- |
+| Claude Code | `sonnet` | 9 of 9 | 29 of 32 | 0 of 11 | 7 of 7 / 5 of 5 | 1.2 s |
+| Claude Code | `haiku` | 3 of 9 | – | – | – | – |
+| Antigravity | `claude-sonnet-5-5-low` | 9 of 9 | – | – | 12 of 12 / 12 of 12 | 3.0 s |
+| Antigravity | `gemini-4-neon-low` | 9 of 9 | 32 of 32 | 0 of 11 | 7 of 7 / 5 of 5, all slower than 4 s | 5.8 s |
+| Antigravity | `gemini-4-carbon-low` | 5 of 9 | – | – | – | – |
+| Antigravity | `gemini-4-hydrogen-low` | 3 of 9 | 32 of 32 | 0 of 11 | 11 of 12 / 12 of 12 | 3.2 s |
+
+Some Gemini models give positions on a scale of 0 to 1000 instead of in pixels, so they miss. Choose a model that hits all nine. Voice waits at most four seconds for an answer, so `gemini-4-neon-low` fits typed requests only. No model has been measured through opencode, only the connection itself, with a stand-in model.
+
+```sh
+VOLAIRE_BENCH_BASE=claude VOLAIRE_BENCH_MODEL=sonnet VOLAIRE_BENCH_SCENES=12 swift test --filter ProviderBench
+```
+
 ## Connecting the Workspace
 
 Volaire uses the [official flow for locally hosted apps](https://developers.openai.com/siwc/token-sharing-open-source). The Codex CLI has its own ChatGPT session. Volaire never reads its credentials. The Account panel opens a new registration or reuses this installation’s registration in the system browser. The user selects an account and allows ChatGPT plan usage. Identity alone is insufficient.

@@ -121,6 +121,8 @@ public actor LiveClient {
         var maxReplyBytes = 64 << 10
         var withoutSearch: TimeInterval = 10 * 60
         var usesSocket = true
+        /// Another service than the ChatGPT plan. It gets every request over Chat Completions, with the whole history.
+        var provider: Provider?
     }
 
     /// Optional request fields the plan route may reject. A rejected one is left out from then on.
@@ -163,6 +165,11 @@ public actor LiveClient {
     /// Two names for the same speed setting. The plan's WebSocket knows only the older one.
     /// https://developers.openai.com/api/docs/guides/fast-mode
     private var tiers = ["priority", "fast"]
+    /// Not every service can count tokens while it streams, and some refuse to be asked.
+    private var countsTokens = true
+    private let runner: HarnessRunner?
+    /// What a provider wants back with its earlier calls, by call.
+    private var extras: [String: Opaque] = [:]
 
     /// False once the server has turned the speed setting down for this account.
     public var fastAccepted: Bool { !refused.contains(.service_tier) }
@@ -170,18 +177,30 @@ public actor LiveClient {
 
     public init(token: String) { self.init(token: token, settings: Settings()) }
 
+    /// `key` may be empty for a server that needs none.
+    public init(provider: Provider, key: String) {
+        var settings = Settings()
+        settings.provider = provider
+        self.init(token: key, settings: settings)
+    }
+
     init(token: String, settings: Settings) {
         self.token = token
         self.settings = settings
-        overHTTP = !settings.usesSocket
+        overHTTP = !settings.usesSocket || settings.provider != nil
+        runner = settings.provider.flatMap { provider in provider.harness.map { HarnessRunner($0, model: provider.model, effort: provider.effort) } }
+        session = Self.session(settings.protocolClasses)
+    }
+
+    static func session(_ protocolClasses: [URLProtocol.Type]) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.timeoutIntervalForRequest = 60
-        if !settings.protocolClasses.isEmpty { configuration.protocolClasses = settings.protocolClasses }
-        session = URLSession(configuration: configuration, delegate: LiveRedirects(), delegateQueue: nil)
+        if !protocolClasses.isEmpty { configuration.protocolClasses = protocolClasses }
+        return URLSession(configuration: configuration, delegate: LiveRedirects(), delegateQueue: nil)
     }
 
     // An invalidated session crashes when asked for a new task, so it lives as long as the client.
@@ -197,6 +216,7 @@ public actor LiveClient {
     /// Ends every reply and connection for good.
     public func close() {
         closed = true
+        if let runner { Task { await runner.close() } }
         for id in lines.keys { drop(id, CancellationError()) }
         session.getAllTasks { for task in $0 { task.cancel() } }
     }
@@ -220,6 +240,7 @@ public actor LiveClient {
 
     private func run(_ request: LiveRequest,
                      into sink: AsyncThrowingStream<LiveEvent, any Error>.Continuation) async throws {
+        if let provider = settings.provider { return try await ask(provider, request, into: sink) }
         guard PlanClient.isToken(token), PlanClient.isModelName(request.model), !request.fresh.isEmpty else {
             throw PlanError.invalidArgument
         }
@@ -525,16 +546,7 @@ public actor LiveClient {
                     let (bytes, response) = try await self.session.bytes(for: prepared)
                     guard let http = response as? HTTPURLResponse else { throw PlanError.invalidResponse }
                     guard http.statusCode == 200 else {
-                        var body = Data()
-                        for try await byte in bytes where body.count < 64 << 10 { body.append(byte) }
-#if TRIAL
-                        LiveDebug.hear(body)
-#endif
-                        let error = (try? JSONDecoder().decode(LiveWire.self, from: body))?.error
-                        throw PlanError.rejected(.init(
-                            status: http.statusCode, code: Identifier.code(error?.code),
-                            param: Identifier.code(error?.param),
-                            requestID: Identifier.request(http.value(forHTTPHeaderField: "x-request-id"))))
+                        throw await Self.rejection(http, bytes)
                     }
                     var decoder = SSEDecoder(maxEventBytes: 1 << 20)
                     var reducer = LiveReducer(maxBytes: limit)
@@ -561,6 +573,63 @@ public actor LiveClient {
             }
             sink.onTermination = { _ in work.cancel() }
         }
+    }
+
+    // MARK: Another provider
+
+    private func ask(_ provider: Provider, _ request: LiveRequest, into sink: AsyncThrowingStream<LiveEvent, any Error>.Continuation) async throws {
+        guard Provider.isKey(token), PlanClient.isModelName(request.model), !request.fresh.isEmpty else { throw PlanError.invalidArgument }
+        guard !closed else { throw CancellationError() }
+        if let runner { return try await runner.ask(request, maxBytes: settings.maxReplyBytes, into: sink) }
+        do { try await chatTurn(provider, request, into: sink) } catch PlanError.rejected(let rejection) where countsTokens && [400, 422].contains(rejection.status) {
+            // Refused before it began, so nothing has been acted on. Without the one field that only counts, it may work.
+            countsTokens = false
+            do { try await chatTurn(provider, request, into: sink) } catch PlanError.rejected(let rejection) where [400, 422].contains(rejection.status) {
+                countsTokens = true
+                throw PlanError.rejected(rejection)
+            }
+        }
+    }
+
+    private func chatTurn(_ provider: Provider, _ request: LiveRequest, into sink: AsyncThrowingStream<LiveEvent, any Error>.Continuation) async throws {
+        var call = URLRequest(url: provider.base.appending(path: "chat/completions"), cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
+        call.httpMethod = "POST"
+        if !token.isEmpty { call.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        call.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        call.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        call.httpBody = try JSONEncoder().encode(ChatBody(request, effort: provider.effort, countsTokens: countsTokens, extras: extras))
+        do {
+            let (bytes, response) = try await session.bytes(for: call)
+            guard let http = response as? HTTPURLResponse else { throw PlanError.invalidResponse }
+            guard http.statusCode == 200 else { throw await Self.rejection(http, bytes) }
+            var decoder = SSEDecoder(maxEventBytes: 1 << 20)
+            var reducer = ChatReducer(tool: request.tool?.name, maxBytes: settings.maxReplyBytes)
+            reading: for try await byte in bytes {
+                guard let payload = try decoder.consume(byte) else { continue }
+                if payload.elementsEqual("[DONE]".utf8) { break reading }
+                guard let chunk = try? JSONDecoder().decode(ChatChunk.self, from: payload) else { throw PlanError.invalidResponse }
+                for event in try reducer.consume(chunk) { sink.yield(event) }
+                extras.merge(reducer.extras) { $1 }
+            }
+            try Task.checkCancellation()
+            sink.yield(.finished(try reducer.finish()))
+        } catch let error as PlanError {
+            throw error
+        } catch {
+            try Task.checkCancellation()
+            throw (error as? URLError)?.code == .timedOut ? PlanError.timedOut : PlanError.network
+        }
+    }
+
+    private static func rejection(_ http: HTTPURLResponse, _ bytes: URLSession.AsyncBytes) async -> PlanError {
+        var body = Data()
+        do { for try await byte in bytes where body.count < 64 << 10 { body.append(byte) } } catch {}
+#if TRIAL
+        LiveDebug.hear(body)
+#endif
+        let error = (try? JSONDecoder().decode(LiveWire.self, from: body))?.error
+        return .rejected(.init(status: http.statusCode, code: Identifier.code(error?.code), param: Identifier.code(error?.param),
+                               requestID: Identifier.request(http.value(forHTTPHeaderField: "x-request-id"))))
     }
 
     // MARK: Body
