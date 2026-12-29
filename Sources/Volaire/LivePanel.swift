@@ -27,8 +27,8 @@ struct LivePanel: View {
     private var line: some View {
         HStack(spacing: 7) {
             Arrow().frame(width: 11, height: 11).opacity(desktop.pointerIsAway ? 0.3 : 1)
-            Text(verbatim: state).lineLimit(1).truncationMode(voice.words.isEmpty ? .middle : .head).frame(maxWidth: 300)
-                .contentTransition(.opacity)
+            if !onlyListens { Text(verbatim: state).lineLimit(1).truncationMode(voice.words.isEmpty ? .middle : .head).frame(maxWidth: 300)
+                .contentTransition(.opacity) }
             if voice.isOpen { microphone }
             if live.running {
                 Button("Stop", systemImage: "stop.fill") { desktop.stop() }
@@ -44,6 +44,15 @@ struct LivePanel: View {
         .contentShape(.capsule)
         .onTapGesture { desktop.summon() }
         .help(tip)
+    }
+
+    /// It can do so all day. The microphone says it all, and leaves the menu bar to others.
+    private var onlyListens: Bool {
+        guard voice.isOpen, voice.words.isEmpty, !voice.hearsCall, !desktop.justStopped else { return false }
+        return switch live.phase {
+        case .idle, .finished, .stopped, .failed: true
+        case .working, .asking, .confirming: false
+        }
     }
 
     private var state: String {
@@ -119,8 +128,8 @@ struct LivePanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(voice.isOpen ? "Stop listening" : "Listen")
-        .help(voice.isOpen ? "Volaire is listening\(Microphone.name.map { " to \($0)" } ?? ""). Speech is recognised on this Mac. Click to switch the microphone off"
-              : "Speak instead of typing. Speech is recognised on this Mac, and the microphone is on only while this symbol is filled")
+        .help(voice.isOpen ? "Volaire is listening\(Microphone.name.map { " to \($0)" } ?? ""), and tells what is meant for it. Your voice stays on this Mac. Only words that may be for Volaire go to ChatGPT, with a picture of the screen once it starts on them. Click to switch the microphone off"
+              : "Speak instead of typing. Your voice stays on this Mac, and the microphone is on only while this symbol is filled")
     }
 
     private var menu: some View {

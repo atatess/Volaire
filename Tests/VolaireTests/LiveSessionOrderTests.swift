@@ -68,8 +68,8 @@ private final class QuietWorld: World, @unchecked Sendable {
         live.submit("now send it")
         try await Task.sleep(for: .milliseconds(150))
         goOn.signal()
-        try await Task.sleep(for: .milliseconds(1200))
-        let asking = if case .confirming = live.phase { true } else { false }
+        var asking: Bool { if case .confirming = live.phase { true } else { false } }
+        for _ in 0..<4000 where !asking { try await Task.sleep(for: .milliseconds(2)) }
         #expect(asking, "the panel says \(live.phase) “\(live.message)”, running \(live.running), requests \(count.withLock { $0 }), steps done \(world.steps.count)")
         live.stop()
     }

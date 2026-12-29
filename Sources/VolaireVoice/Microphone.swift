@@ -130,22 +130,135 @@ public struct OtherSound: Equatable, Sendable {
 
     public init(playing: [String] = [], recording: [String] = []) { (self.playing, self.recording) = (playing, recording) }
 
-    public static func now() -> OtherSound {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0, sound = OtherSound()
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return sound }
-        var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return sound }
-        for process in processes where value(process, kAudioProcessPropertyPID).map({ pid_t(bitPattern: $0) != getpid() }) == true {
-            let plays = value(process, kAudioProcessPropertyIsRunningOutput) == 1, records = value(process, kAudioProcessPropertyIsRunningInput) == 1
-            guard plays || records else { continue }
-            let app = name(process)
-            if isOurs(app) { continue }
-            if plays { sound.playing.append(app) }
-            if records { sound.recording.append(app) }
+    /// Fast enough for every word. Only the first time takes a tenth of a second.
+    public static func now() -> OtherSound { Programs.shared.sound }
+
+    /// Knows which programs play or record something. macOS takes 0.4 ms to say that about one of them, and there are dozens.
+    /// So it tells by itself when one begins or ends, and only those are asked for more.
+    final class Programs: Sendable {
+        static let shared = Programs()
+        struct Program { let id: pid_t, name: String; var isWatched: Bool, isBusy: Bool, records: Bool }
+        private struct State { var known: [AudioObjectID: Program] = [:], checked = ContinuousClock.now }
+        private let state = OSAllocatedUnfairLock(initialState: State()), queue = DispatchQueue(label: "app.volaire.sound", qos: .userInitiated)
+        private static let system = AudioObjectID(kAudioObjectSystemObject), news = [kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyServiceRestarted]
+
+        /// It has to live as long as the app, because macOS keeps a pointer to it.
+        init() { queue.sync { begin() } }
+
+        /// Those that use sound in any way, besides Volaire.
+        var busy: [AudioObjectID: Program] {
+            // News can get lost. So it is checked now and then, and nobody waits for that.
+            let (busy, isOld) = state.withLock { state in
+                let isOld = state.checked.duration(to: .now) > .seconds(10)
+                if isOld { state.checked = .now }
+                return (state.known.filter { $0.value.isBusy && $0.value.id != getpid() }, isOld)
+            }
+            if isOld { queue.async { self.check() } }
+            return busy
         }
-        return sound
+
+        var sound: OtherSound {
+            var sound = OtherSound()
+            for (process, program) in busy where !OtherSound.isOurs(program.name) {
+                // When macOS does not answer, a call goes on until it is known to be over.
+                let plays = value(process, kAudioProcessPropertyIsRunningOutput) == 1, records = value(process, kAudioProcessPropertyIsRunningInput).map { $0 == 1 } ?? program.records
+                if records != program.records { state.withLock { $0.known[process]?.records = records } }
+                if plays { sound.playing.append(program.name) }
+                if records { sound.recording.append(program.name) }
+            }
+            return sound
+        }
+
+        /// macOS calls it on a thread of its own, where nothing may wait.
+        private static let tell: AudioObjectPropertyListenerProc = { object, count, addresses, programs in
+            guard let programs else { return noErr }
+            Unmanaged<Programs>.fromOpaque(programs).takeUnretainedValue().told(object, (0..<Int(count)).map { addresses[$0].mSelector })
+            return noErr
+        }
+
+        func told(_ object: AudioObjectID, _ news: [AudioObjectPropertySelector]) {
+            queue.async {
+                if object != Self.system { return self.ask(object) }
+                // After that, macOS has forgotten whom to tell, and its numbers can mean other programs (`AudioHardware.h`).
+                if news.contains(kAudioHardwarePropertyServiceRestarted) { self.begin() } else { self.update() }
+            }
+        }
+
+        /// All of it, from the start.
+        private func begin() {
+            forget()
+            for news in Self.news { _ = watch(Self.system, news) }
+            update(isNew: true)
+        }
+
+        /// Asks macOS to tell nothing any more.
+        func forget() {
+            for news in Self.news { drop(Self.system, news) }
+            let known = state.withLock { state in
+                for process in state.known.keys { state.known[process]?.isWatched = false }
+                return Array(state.known.keys)
+            }
+            for process in known { drop(process, kAudioProcessPropertyIsRunning) }
+        }
+
+        /// Whatever is not as it was told means that news got lost.
+        private func check() {
+            guard let now = OtherSound.processes() else { return later() }
+            let known = state.withLock { $0.known }
+            if Set(now) != Set(known.keys) || known.contains(where: { process, program in !program.isWatched || value(process, kAudioProcessPropertyIsRunning).map { ($0 == 1) != program.isBusy } ?? false }) { begin() }
+        }
+
+        /// Programs have come or gone. If macOS does not say which ones there are, all stays as it was.
+        private func update(isNew: Bool = false) {
+            guard let now = OtherSound.processes() else { return later() }
+            let known = state.withLock { state in
+                state.known = state.known.filter { now.contains($0.key) }
+                return isNew ? [] : Set(state.known.keys)
+            }
+            for process in now where !known.contains(process) {
+                // First the news, then the question, so nothing is missed in between.
+                let isWatched = watch(process, kAudioProcessPropertyIsRunning)
+                guard let id = value(process, kAudioProcessPropertyPID), let isBusy = value(process, kAudioProcessPropertyIsRunning) else {
+                    // It is just ending, or macOS is not ready yet.
+                    later()
+                    continue
+                }
+                let program = Program(id: pid_t(bitPattern: id), name: name(process), isWatched: isWatched, isBusy: isBusy == 1, records: value(process, kAudioProcessPropertyIsRunningInput) == 1)
+                state.withLock { $0.known[process] = program }
+            }
+        }
+
+        private func ask(_ process: AudioObjectID) {
+            guard let isBusy = value(process, kAudioProcessPropertyIsRunning) else { return }
+            state.withLock { $0.known[process]?.isBusy = isBusy == 1 }
+        }
+
+        /// With the first word that comes a second from now.
+        private func later() { state.withLock { $0.checked = .now - .seconds(9) } }
+
+        private func watch(_ object: AudioObjectID, _ news: AudioObjectPropertySelector) -> Bool {
+            var address = OtherSound.address(news)
+            return AudioObjectAddPropertyListener(object, &address, Self.tell, Unmanaged.passUnretained(self).toOpaque()) == noErr
+        }
+
+        private func drop(_ object: AudioObjectID, _ news: AudioObjectPropertySelector) {
+            var address = OtherSound.address(news)
+            AudioObjectRemovePropertyListener(object, &address, Self.tell, Unmanaged.passUnretained(self).toOpaque())
+        }
+    }
+
+    /// Nil when macOS does not say.
+    private static func processes() -> [AudioObjectID]? {
+        var address = address(kAudioHardwarePropertyProcessObjectList), size: UInt32 = 0
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
+        var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return nil }
+        return Array(processes.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
+    }
+
+    private static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     }
 
     /// macOS hands the sound of the Mac to Volaire through this service, which then looks like an app that records. That is no call.
@@ -153,14 +266,12 @@ public struct OtherSound: Equatable, Sendable {
     static func isOurs(_ app: String, now: Date = Date()) -> Bool { app == "com.apple.replayd" && now < Playback.listensUntil.withLock { $0 } }
 
     private static func value(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
-        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var value: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
+        var address = address(selector), value: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
         return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : nil
     }
 
     private static func name(_ process: AudioObjectID) -> String {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var name: Unmanaged<CFString>?, size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var address = address(kAudioProcessPropertyBundleID), name: Unmanaged<CFString>?, size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         guard AudioObjectGetPropertyData(process, &address, 0, nil, &size, &name) == noErr, let name else { return "" }
         return name.takeRetainedValue() as String
     }

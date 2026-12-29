@@ -80,8 +80,8 @@ private struct Hearing: Sendable {
     /// `least` is how sure it has to be of a word or two on their own.
     mutating func wrote(_ new: Written, _ text: String, least: Double) {
         if new.source == .second {
-            // It writes a dot for a sound that is no word.
-            let text = text.contains { $0.isLetter || $0.isNumber } ? text : ""
+            // It writes a dot for a sound that is no word, and after a rest a few of them before the first word.
+            let text = text.contains { $0.isLetter || $0.isNumber } ? second.isEmpty ? Turns.withoutDots(text) : text : ""
             if new.settled { secondOpen = ""; if !text.isEmpty { second.append(text) } } else { secondOpen = text }
             secondUntil = max(secondUntil ?? 0, new.settledUntil)
         } else {
@@ -201,6 +201,7 @@ public struct Turns: Sendable {
     /// When the newest sound after a pause started.
     private var resumed = 0.0
     private var speaking = false
+    private var spokeLast = 0.0
     private var began = 0.0
     private var told = false
     private var hearings: [Hearing]
@@ -235,6 +236,7 @@ public struct Turns: Sendable {
     public mutating func sound(_ level: Double, lasting: Double) -> [Heard] {
         let from = time
         time += lasting
+        defer { if speaking { spokeLast = time } }
         // Silence between two words is enough to know the room. Speech raises it only slowly.
         room = level < room ? max(level, -80) : min(level, room + 4 * lasting)
         var heard: [Heard] = []
@@ -254,6 +256,9 @@ public struct Turns: Sendable {
         guard speaking else { return heard }
         return heard + advance()
     }
+
+    /// Nobody has spoken for so many seconds, and nothing is expected any more. A click of a key is not speech.
+    func isStill(for seconds: Double) -> Bool { !speaking && time - spokeLast > seconds }
 
     private var hasWords: Bool { hearings.indices.contains { !text($0).isEmpty } }
     /// Everything up to here is settled, in every language.
@@ -487,6 +492,11 @@ public struct Turns: Sendable {
         let other = mine.again.isEmpty ? near : mine.again
         // A question mark is worth keeping: it says that the sentence is over.
         return Words(text, other: other.isEmpty || Self.plain(other) == Self.plain(text) && !other.hasSuffix("?") ? nil : other, tongue: tongue, breaks: mine.breaks)
+    }
+
+    /// “.... Open the calculator” and “in.... Open the calculator” are what the second recogniser makes of silence.
+    static func withoutDots(_ text: String) -> String {
+        String(text.trimmingPrefix(/\s*\w{0,3}\s*(\.\.|…)[\s.…]*/))
     }
 
     static func join(_ pieces: [String]) -> String { pieces.filter { !$0.isEmpty }.joined(separator: " ") }

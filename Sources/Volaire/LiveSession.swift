@@ -207,7 +207,7 @@ final class LiveSession {
     var cameToSomething: Bool { !cameToNothing && (meter.actions > 0 || phase == .finished) }
     /// The words were nothing, and what is on the screen again is from before them.
     @ObservationIgnored private var cameToNothing = false
-    private struct Shown { var phase: Phase, request: String, message: String, hint: String, meter: PilotMeter, time: TimeInterval? }
+    private struct Shown { var phase: Phase, request: String, message: String, hint: String, meter: PilotMeter, time: TimeInterval?, told: Date }
     /// Words that have had their effect already, such as a no. The same ones settle again a moment later.
     @ObservationIgnored private var spent = ""
     /// How many words there were at each pause of what is being said.
@@ -233,6 +233,8 @@ final class LiveSession {
     @ObservationIgnored var confirming: ((Bool) -> Void)?
     /// Called when work starts and ends.
     @ObservationIgnored var changed: ((Bool) -> Void)?
+    /// Tells macOS that somebody waits for it while it works, so it is not slowed down behind another app.
+    @ObservationIgnored private var activity: (any NSObjectProtocol)? { didSet { oldValue.map(ProcessInfo.processInfo.endActivity) } }
     /// Waits until another app has the keyboard, before the first look at the screen.
     @ObservationIgnored var stepAside: (() async -> Void)?
     /// Whether other apps make sound. Then a voice need not be the user's.
@@ -381,6 +383,7 @@ final class LiveSession {
         if !was {
             diary?.begin(typed: saying == nil, answering: question)
             watchUser(true)
+            activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Working")
             changed?(true)
         }
     }
@@ -427,8 +430,8 @@ final class LiveSession {
 
     /// What the microphone brings. The first words of a request already start the work, and the pilot sees to it
     /// that nothing but what is harmless happens before they end. `began` is when somebody started to say them.
-    /// `isMeant` says that they are certainly for Volaire.
-    func hear(_ heard: Heard, began: Date = Date(), isMeant: Bool = false) {
+    /// `isMeant` says that they are certainly for Volaire, and `isGuess` that only their wording speaks for it.
+    func hear(_ heard: Heard, began: Date = Date(), isMeant: Bool = false, isGuess: Bool = false) {
         switch heard {
         case .ready: break
         // Whoever speaks up may want to change something. The work goes on, and turns where they want it to.
@@ -450,6 +453,8 @@ final class LiveSession {
             }
             if !running, Self.isClear(words.text), wipe?() == true { return spent = words.text }
             if case .confirming(_, let id, _) = phase, Self.isNo(words.text) {
+                // People also say no to each other. The question can wait until that is clear.
+                guard !isGuess else { return }
                 spent = words.text
                 decide(false, id: id)
                 return goOn()
@@ -463,6 +468,11 @@ final class LiveSession {
                 if let reason = whyNotSpoken(words) { hint = reason } else { decide(true, id: id) }
                 return goOn()
             }
+            if case .confirming(_, let id, _) = phase, Self.isNo(words.text) {
+                spent = words.text
+                decide(false, id: id)
+                return goOn()
+            }
             // “Open Spotify. Stop.” In the middle of a sentence, a pause after the word stop proves nothing yet.
             if Self.isStop(words, after: words.breaks ?? breaks) { return stop() }
             say(Spoken(words.text, other: words.other, isMeant: true), .ended)
@@ -473,6 +483,7 @@ final class LiveSession {
     func meant() {
         guard let now = saying, !now.isMeant else { return }
         saying?.isMeant = true
+        spoken?(now.hasPaused)
         send { pilot, first in await pilot.hear(Spoken(now.text, isMeant: true), now.stage, first: first) }
     }
 
@@ -483,24 +494,41 @@ final class LiveSession {
         Task { await (try? await connection.live(after: nil))?.warm() }
     }
 
+    /// Tells on this Mac whom words are for, as far as that goes.
+    func look(at words: Words, sound: OtherSound, before: [Addressee.Line], isWhole: Bool) -> Task<Addressee.Look?, Never> {
+        let said = Addressee.utterance(words, in: moment, sound: sound, before: before)
+        return Task.detached(priority: .userInitiated) { Doorkeeper.look(at: said, isWhole: isWhole) }
+    }
+
     /// Asks the model whether words were meant for Volaire. Nil when it does not answer in time.
     func isAimed(_ words: Words, sound: OtherSound, before: [Addressee.Line]) -> Task<Bool?, Never> {
         guard let aside, studio.signedIn, let model = pilot?.model ?? LiveModel.pick(from: studio.models)?.id else { return Task { nil } }
         let question = Addressee.question(words, in: moment, sound: sound, before: before)
         let request = LiveRequest(model: model, instructions: Addressee.instructions, fast: LiveSetup.current.fast, fresh: [.user([.text(question)])])
+        @Sendable func ask() async -> Bool? {
+            var reply = ""
+            do { for try await event in aside(request) { if case .words(let piece, _) = event { reply += piece } } } catch { return nil }
+            return Addressee.answer(reply)
+        }
         return Task {
-            await withTaskGroup(of: Bool?.self) { group in
+            await withTaskGroup(of: (Bool?, isOver: Bool).self) { group in
+                group.addTask { (await ask(), false) }
+                // One in twelve takes longer than this, and now and then none comes at all. Whichever answers first counts.
                 group.addTask {
-                    var reply = ""
-                    do { for try await event in aside(request) { if case .words(let piece, _) = event { reply += piece } } } catch { return nil }
-                    return Addressee.answer(reply)
+                    guard (try? await Task.sleep(for: .seconds(1.6))) != nil else { return (nil, false) }
+                    return (await ask(), false)
                 }
                 group.addTask {
                     try? await Task.sleep(for: .seconds(4))
-                    return nil
+                    return (nil, true)
                 }
                 defer { group.cancelAll() }
-                return await group.next() ?? nil
+                var left = 2
+                for await (answer, isOver) in group {
+                    left -= 1
+                    if answer != nil || isOver || left == 0 { return answer }
+                }
+                return nil
             }
         }
     }
@@ -509,7 +537,7 @@ final class LiveSession {
     private var moment: Addressee.Moment {
         let before = saying?.isFirst == true ? saying?.before : nil, phase = before?.phase ?? phase
         var moment = Addressee.Moment(request: before?.request ?? saying.map { String($0.earlier.dropLast()) } ?? request, shown: before?.message ?? message,
-                                      ago: max(0, Int(-told.timeIntervalSinceNow)), front: NSWorkspace.shared.frontmostApplication?.localizedName ?? "")
+                                      ago: max(0, Int(-(before?.told ?? told).timeIntervalSinceNow)), front: NSWorkspace.shared.frontmostApplication?.localizedName ?? "")
         switch phase {
         case .idle: (moment.request, moment.shown) = ("", "")
         case .working: (moment.state, moment.shown) = (.working, status)
@@ -585,7 +613,7 @@ final class LiveSession {
                 return goOn()
             }
             if !running, phase != .asking, Self.isThanks(words.text) { return spent = words.text }
-            let before = Shown(phase: phase, request: request, message: message, hint: hint, meter: meter, time: time)
+            let before = Shown(phase: phase, request: request, message: message, hint: hint, meter: meter, time: time, told: told)
             saying = Saying(earlier: running ? request + "\n" : "", isFirst: !running, before: before, run: run + 1)
             spoken?(false)
             begin()
@@ -627,11 +655,12 @@ final class LiveSession {
         (phase, request, status, message, hint) = (now.before.phase, now.before.request, "", now.before.message, now.before.hint)
         meter = PilotMeter()
         watchUser(false)
+        activity = nil
         // Nothing has been done, so this keeps the microphone on only for a question.
         cameToNothing = true
         changed?(false)
         cameToNothing = false
-        (meter, time) = (now.before.meter, now.before.time)
+        (meter, time, told) = (now.before.meter, now.before.time, now.before.told)
         rest(after: 60)
     }
 
@@ -852,6 +881,7 @@ final class LiveSession {
         ends += 1
         confirming?(false)
         watchUser(false)
+        activity = nil
         changed?(false)
         rest(after: 20)
     }

@@ -344,6 +344,7 @@ import os
 
     @Test func aCommandThatWaitsForItsVerdictOutlivesTheWorkBeforeIt() async {
         let room = Room(Self.music)
+        room.voice.stayOn(false)
         room.voice.hear(.ready)
         room.say("Open the budget")
         room.voice.workEnded(asking: false, led: false)
@@ -386,17 +387,21 @@ import os
         let plan = FictionalPlan()
         plan.catalog = [PlanModel(id: "gpt-6.1-terra", name: "Terra")]
         let studio = Studio(connection: plan), room = Room(attentive: false), voice = room.voice
-        let mind: Mind = { _ in AsyncThrowingStream { $0.finish() } }
+        // It goes on until it is stopped, so a busy Mac cannot miss it.
+        let mind: Mind = { _ in AsyncThrowingStream { $0.yield(.searching) } }
         let desktop = Desktop(studio: studio, voice: voice, mind: mind)
         studio.signIn()
         while studio.pending { try await Task.sleep(for: .milliseconds(1)) }
         voice.judge = { [judge = room.judge] words, _, before in judge.ask(words.text, before) }
+        // The real one takes most of a second to load.
+        voice.look = { _, _, _, _ in Task { .open } }
         // Straight to the session, because a test has no permission for the screen.
         voice.heard = { room.heard.append($0); desktop.live.hear($0, began: voice.began) }
         voice.stayOn(staysOn)
         voice.hear(.ready)
-        voice.rest(after: 8)
+        voice.rest(after: 60)
         room.say("I'll be there in a minute", ends: false)
+        for _ in 0..<4000 where !desktop.live.running { try await Task.sleep(for: .milliseconds(2)) }
         #expect(desktop.live.running)
         await room.judge.answer("I'll be there in a minute", false)
         #expect(!desktop.live.running && voice.state == .on && voice.ignores)
@@ -404,6 +409,7 @@ import os
         room.voice.hear(.paused(Words(all)))
         room.voice.hear(.ended(Words(all)))
         await room.judge.answer(all, true)
+        for _ in 0..<4000 where room.heard.last != .ended(Words(all)) { try await Task.sleep(for: .milliseconds(2)) }
         #expect(room.heard.last == .ended(Words(all)) && desktop.live.request == all)
         desktop.live.stop()
     }

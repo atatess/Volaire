@@ -46,6 +46,8 @@ mkdir -p "$contents/MacOS" "$contents/Resources"
 
 cp "$bin_path/Volaire" "$contents/MacOS/Volaire"
 cp Resources/Info.plist "$contents/Info.plist"
+# What the guess about whom words are for has learned. See Scripts/hunch.
+cp Resources/Hunch.bin "$contents/Resources/Hunch.bin"
 printf 'APPL????' > "$contents/PkgInfo"
 
 # SwiftPM resource bundles, if any target declares resources.

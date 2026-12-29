@@ -93,10 +93,9 @@ final class Desktop: NSObject, NSWindowDelegate {
         live.yesKey = { [weak self] in self?.keys.name(.allow) }
         live.hasCompany = { [weak self] in self?.voice.hasCompany == true }
         // Speech goes to the app underneath as well as to Volaire, so that is where the keyboard belongs.
-        // Words out of a video must not take it away from someone who is about to type here.
+        // Words out of a video, or for somebody else, must not take it away from someone who types here.
         live.spoken = { [weak self] sure in
-            guard let self, sure || !voice.hasCompany else { return }
-            panel?.giveBackKeys()
+            if let self, mayTakeKeys(sure) { panel?.giveBackKeys() }
         }
         live.changed = { [weak self] in
             self?.presence.worked($0)
@@ -108,6 +107,7 @@ final class Desktop: NSObject, NSWindowDelegate {
         voice.meant = { [weak self] in self?.live.meant() }
         voice.left = { [weak self] in self?.keep($0) }
         voice.expect = { [weak self] in self?.live.expectWords() }
+        voice.look = { [weak self] in self?.live.look(at: $0, sound: $1, before: $2, isWhole: $3) ?? Task { nil } }
         voice.judge = { [weak self] in self?.live.isAimed($0, sound: $1, before: $2) ?? Task { nil } }
         studio.signedOut = { [weak self] in
             // Without an account there is nobody to listen for, and nothing that would show it.
@@ -115,12 +115,16 @@ final class Desktop: NSObject, NSWindowDelegate {
             self?.voice.close()
             self?.live.signedOut()
             self?.presence.forget()
+            self?.attend()
         }
-        studio.failedToResume = { [weak self] in self?.hush() }
+        studio.failedToResume = { [weak self] in self?.attend() }
     }
 
-    /// Without an account the panel shows no microphone, so none may be on.
-    private func hush() { if !usesLive { voice.close() } }
+    /// Listens only while Volaire could do something, and while the panel shows that it listens.
+    func attend() { voice.away(!usesLive || workspaceOpen || !absences.isEmpty) }
+
+    /// Nobody can tell yet whether words are for Volaire that only sound like it.
+    func mayTakeKeys(_ sure: Bool) -> Bool { !voice.isGuess && (sure || !voice.hasCompany) }
 
     /// Lets the live session reach a panel that is made later.
     @MainActor private final class PanelDoor {
@@ -169,13 +173,16 @@ final class Desktop: NSObject, NSWindowDelegate {
             let turns = Int((PlanConnection.longestSettle + 3) * 20)
             for _ in 0..<turns where older.contains(where: { !$0.isTerminated }) { try? await Task.sleep(for: .milliseconds(50)) }
         }
-        // Nobody asked for the microphone by starting the app.
+        // Nobody asked for the microphone by starting the app, unless it was to stay on.
 #if TRIAL
         if !Trial.isQuiet { summon(listening: false) }
 #else
         summon(listening: false)
+        voice.resume()
 #endif
         voice.warm()
+        Task.detached { Doorkeeper.warm() }
+        watchForAbsence()
         diary?.tidy()
         // It can stay open for weeks.
         Task { [weak self] in while (try? await Task.sleep(for: .seconds(6 * 3600))) != nil, let self { diary?.tidy() } }
@@ -183,6 +190,26 @@ final class Desktop: NSObject, NSWindowDelegate {
         Trial.start(self)
 #endif
     }
+
+    /// While the Mac is locked or its screen sleeps, Volaire could do nothing, so it does not listen either. The same while another user has the screen.
+    func watchForAbsence() {
+        func watch(_ center: NotificationCenter, _ begins: Notification.Name, _ ends: Notification.Name) {
+            for (name, isAbsent) in [(begins, true), (ends, false)] {
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        if isAbsent { self.absences.insert(begins) } else { self.absences.remove(begins) }
+                        self.attend()
+                    }
+                }
+            }
+        }
+        watch(DistributedNotificationCenter.default(), .init("com.apple.screenIsLocked"), .init("com.apple.screenIsUnlocked"))
+        watch(NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification)
+        watch(NSWorkspace.shared.notificationCenter, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification)
+    }
+    /// Each of them ends by itself. An unlock says nothing about a screen that sleeps.
+    @ObservationIgnored private var absences: Set<Notification.Name> = []
 
     func registerKeys() {
         keys.register()
@@ -255,7 +282,7 @@ final class Desktop: NSObject, NSWindowDelegate {
             if case .ended(let words) = heard { keep(words.text) }
             return
         }
-        live.hear(heard, began: voice.began, isMeant: voice.isMeant)
+        live.hear(heard, began: voice.began, isMeant: voice.isMeant, isGuess: voice.isGuess)
     }
 
     /// Leaves words in the field, so the user can send them or go on writing.
@@ -273,14 +300,14 @@ final class Desktop: NSObject, NSWindowDelegate {
         // The rest of a sentence must not start again what has just ended. Words said into a question may be its answer.
         if live.phase != .finished, live.phase != .asking { voice.drop() }
         voice.workEnded(asking: live.phase == .asking, led: live.cameToSomething)
-        hush()
+        attend()
     }
 
     /// Someone who types does not want to be listened to at the same time.
     func typed() {
         guard writing, voice.isOpen, !goal.isEmpty else { return }
         voice.drop()
-        voice.close()
+        if voice.staysOn { voice.unattend() } else { voice.close() }
         live.unhear()
     }
 
@@ -343,6 +370,7 @@ final class Desktop: NSObject, NSWindowDelegate {
 
     /// Hides the pill once nobody writes, nothing runs and the microphone is off. It must be in view as long as one of these is true.
     private func arrange() {
+        attend()
         let isNeeded = !usesLive || writing || live.running || voice.isOpen || !trusted || !screenAllowed || !keys.ready(.stop) || !studio.signedIn
         // Something to read, or a request that came back.
         let isLong = needsSomething || !goal.isEmpty || live.phase == .failed
@@ -388,9 +416,18 @@ final class Desktop: NSObject, NSWindowDelegate {
         if case .confirming = live.phase { voice.rest(after: 60) } else if live.running { voice.stay() }
     }
 
-    /// Escape stops a running request first. The next press hides the panel.
+    /// Escape stops a running request first. The next press hides the panel, or only the field while Volaire listens:
+    /// nobody may be listened to without seeing it. A click on the microphone ends that.
     func escape() {
-        if working { stop() } else { hidePanel() }
+        if working { return stop() }
+        guard voice.isInUse, voice.staysOn, writing else { return hidePanel() }
+        voice.drop()
+        voice.unattend()
+        live.leave()
+        presence.leave()
+        panel?.giveBackKeys()
+        updatePlace()
+        if NSApplication.shared.isActive { NSApp.hide(nil) }
     }
 
     private func hidePanel() {
@@ -402,7 +439,7 @@ final class Desktop: NSObject, NSWindowDelegate {
         panel?.orderOut(nil)
         updatePlace()
         // Hiding returns the keyboard to the app the user came from.
-        if NSApp.isActive { NSApp.hide(nil) }
+        if NSApplication.shared.isActive { NSApp.hide(nil) }
     }
 
     private func makePanel() -> QuickPanel {
@@ -411,20 +448,22 @@ final class Desktop: NSObject, NSWindowDelegate {
             self.panel?.fit(size, line: isLine)
         })
         door.panel = panel
-        panel.keys = { [weak self] on in
-            guard let self else { return }
-            writing = on
-            updatePlace()
-            live.hold(on)
-            // The user may come straight from System Settings.
-            if on { refreshAccess() }
-        }
+        panel.keys = { [weak self] in self?.took(keys: $0) }
         panel.busy = { [weak self] in self?.live.running == true }
         panel.escape = { [weak self] in self?.escape() }
         panel.submit = { [weak self] in self?.submit() }
         panel.delegate = self
         follow()
         return panel
+    }
+
+    /// The panel has the keyboard, or the app underneath has it again.
+    func took(keys on: Bool) {
+        writing = on
+        updatePlace()
+        live.hold(on)
+        // The user may come straight from System Settings.
+        if on { refreshAccess() }
     }
 
     private func updatePlace() {
@@ -453,6 +492,7 @@ final class Desktop: NSObject, NSWindowDelegate {
             updatePlace()
             workspace = makeWorkspace()
             workspaceOpen = true
+            attend()
         }
         if NSApp.isHidden { NSApp.unhide(nil) }
         NSApp.activate(ignoringOtherApps: true)
@@ -492,6 +532,7 @@ final class Desktop: NSObject, NSWindowDelegate {
         workspaceOpen = false
         // A panel request that is still settling uses the same Studio.
         if !session.running { studio.stop() }
+        attend()
     }
 
     func quit() {

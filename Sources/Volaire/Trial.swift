@@ -55,6 +55,9 @@ enum Trial {
         var echo: Bool?
         /// A picture that stands in for the Mac, so only the start of each task is timed and nothing is touched.
         var paper: String?
+        /// Nobody calls Volaire up. One microphone hears all of a task's speech, talk between people as well, and Volaire has to tell what is for it.
+        /// This says what else is heard: “quiet”, “music” or “call”. With `paper`, only the first task counts.
+        var room: String?
         var out: String
         var setup: LiveSetup?
         var tasks: [Task]
@@ -122,7 +125,8 @@ enum Trial {
     nonisolated private static let spoken = OSAllocatedUnfairLock(initialState: (start: 0.0, end: 0.0))
 
     static var voice: Voice {
-        let voice = Voice(defaults: UserDefaults(suiteName: "app.volaire.trial") ?? .standard, othersSound: { OtherSound() }, ear: {
+        let other = plan?.room == "music" ? OtherSound(playing: ["com.spotify.client"]) : plan?.room == "call" ? OtherSound(recording: ["us.zoom.xos"]) : OtherSound()
+        let voice = Voice(defaults: UserDefaults(suiteName: "app.volaire.trial") ?? .standard, othersSound: { other }, ear: {
             let ear = OSAllocatedUnfairLock<[Double]>(initialState: [])
             let file = try FileEar(lines.map { .init(URL(fileURLWithPath: $0.file), after: $0.after ?? 0.3) }, silence: 600) {
                 let start = CACurrentMediaTime(), ends = ear.withLock { $0 }
@@ -217,16 +221,17 @@ enum Trial {
             // The voice may open with the panel, so its words have to be there first.
             lines = task.speech ?? []
             spoken.withLock { $0 = (0, .infinity) }
-            desktop.summon()
+            if plan.room == nil { desktop.summon() }
             try? await pause(0.4)
             if task.speech != nil {
                 if !desktop.voice.isOpen { desktop.voice.toggle() }
+                if plan.room != nil { desktop.voice.unattend() }
             } else {
                 desktop.goal = task.request
                 guard desktop.submit() else { log("abort", "not accepted"); return }
             }
             let began = CACurrentMediaTime()
-            func stillSpeaking() -> Bool { task.speech != nil && CACurrentMediaTime() < min(spoken.withLock { $0.end } + 2.5, began + 60) }
+            func stillSpeaking() -> Bool { task.speech != nil && CACurrentMediaTime() < min(spoken.withLock { $0.end } + 2.5, began + (plan.room == nil ? 60 : 600)) }
             var later = task.later ?? []
             var acted: Double?
             while live.running || stillSpeaking() {
@@ -278,6 +283,7 @@ enum Trial {
     /// Times the start of each task on a picture of a Mac: what would be opened, when the first other step would run.
     private static func paper(_ picture: String, _ plan: Plan, _ studio: Studio) async {
         guard let desk = PaperDesk(picture: picture, log: { log("did", $0) }) else { return log("abort", "no picture") }
+        if plan.room != nil { return await room(desk, plan, studio) }
         for task in plan.tasks {
             let live = LiveSession(studio: studio, world: desk, place: nil), voice = voice
             live.trace = log
@@ -313,6 +319,39 @@ enum Trial {
             await live.startFresh()
             try? await pause(0.5)
         }
+        log("end", "")
+    }
+
+    /// Everything that is said in a room, one after the other. Nobody has called Volaire up, and nobody says its name.
+    private static func room(_ desk: PaperDesk, _ plan: Plan, _ studio: Studio) async {
+        let live = LiveSession(studio: studio, world: desk, place: nil), voice = voice
+        live.trace = log
+        voice.heard = { log("heard", "\($0)"); live.hear($0, began: voice.began, isMeant: voice.isMeant) }
+        voice.meant = { live.meant() }
+        voice.expect = { live.expectWords() }
+        voice.look = { live.look(at: $0, sound: $1, before: $2, isWhole: $3) }
+        voice.judge = { log("asks", $0.text); return live.isAimed($0, sound: $1, before: $2) }
+        live.hasCompany = { voice.hasCompany }
+        live.changed = { on in
+            log("works", "\(on)")
+            if on { return voice.stay() }
+            if live.phase != .finished, live.phase != .asking { voice.drop() }
+            voice.workEnded(asking: live.phase == .asking, led: live.cameToSomething)
+        }
+        Doorkeeper.warm()
+        lines = plan.tasks.first?.speech ?? []
+        spoken.withLock { $0 = (0, .infinity) }
+        if !voice.isOpen { voice.toggle() }
+        voice.unattend()
+        while CACurrentMediaTime() < spoken.withLock({ $0.end }) + (plan.rest ?? 8) {
+            if case .confirming(let question, let id, _) = live.phase {
+                log("asked", question)
+                live.decide(false, id: id)
+            }
+            try? await pause(0.05)
+        }
+        live.stop()
+        voice.toggle()
         log("end", "")
     }
 

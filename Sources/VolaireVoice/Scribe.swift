@@ -91,11 +91,12 @@ public actor Scribe {
         try await analyzer.start(inputSequence: source)
     }
 
-    public func hear(_ samples: [Int16]) {
+    /// `from` is where the sound begins, in samples, when some has been left out before it.
+    public func hear(_ samples: [Int16], from: Int? = nil) {
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)), let to = buffer.int16ChannelData else { return }
-        samples.withUnsafeBufferPointer { from in if let base = from.baseAddress { to[0].update(from: base, count: samples.count) } }
+        samples.withUnsafeBufferPointer { source in if let base = source.baseAddress { to[0].update(from: base, count: samples.count) } }
         buffer.frameLength = AVAudioFrameCount(samples.count)
-        input.yield(AnalyzerInput(buffer: buffer))
+        input.yield(AnalyzerInput(buffer: buffer, bufferStartTime: from.map { CMTime(value: CMTimeValue($0), timescale: CMTimeScale(Self.rate)) }))
     }
 
     /// Asks for the final words up to this time. Without it they come more than a second later.

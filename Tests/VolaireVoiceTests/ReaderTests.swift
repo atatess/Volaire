@@ -446,6 +446,29 @@ private struct Broken: Reads {
     #expect(all[2].map { $0.text.hasSuffix(".") } == [false, true], "\(all[2])")
 }
 
+/// Slow once, as when the Mac is busy, and well after that.
+private final class Tired: Reads, @unchecked Sendable {
+    let count = OSAllocatedUnfairLock(initialState: 0)
+    func read(_ samples: [Int16]) async throws -> [ReadWord] {
+        if count.withLock({ $0 += 1; return $0 }) == 1 { try await Task.sleep(for: .seconds(3)) }
+        return []
+    }
+}
+
+/// The microphone can be on for days, so one bad moment must not cost the better ears for good.
+@available(macOS 26, *)
+@Test(.enabled(if: SpokenFile.isPossible)) func aReaderThatWasSlowOnceGetsAnotherChance() async throws {
+    let english = [Locale(identifier: "en-US")]
+    guard await Scribe.isReady(english[0]) else { return }
+    let file = try SpokenFile("Open the calculator and add two numbers").url, reader = Tired(), speed = 10.0
+    let counts = OSAllocatedUnfairLock(initialState: [Int]())
+    // The second one comes before a minute is over, and the third one after it.
+    let listener = Listener(english, ear: try FileEar([.init(file, after: 0.5), .init(file, after: 25), .init(file, after: 50)], silence: 3, speed: speed), reader: reader) { if $0 == .began { counts.withLock { $0.append(reader.count.withLock { $0 }) } } }
+    try await listener.run()
+    #expect(counts.withLock { $0 } == [0, 1, 1])
+    #expect(reader.count.withLock { $0 } > 1)
+}
+
 /// The whole way with the real model, if this Mac has it. Makes no sound and needs no microphone.
 @available(macOS 26, *)
 @Test(.enabled(if: SpokenFile.isPossible && model != nil)) func theRealReaderHearsWhatWasSaidAndNothingElse() async throws {

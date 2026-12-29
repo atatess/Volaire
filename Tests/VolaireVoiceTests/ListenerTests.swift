@@ -53,6 +53,63 @@ import Testing
     #expect(all.contains { if case .words(let text) = $0 { text.lowercased().hasPrefix("open") && !text.lowercased().contains("numbers") } else { false } })
 }
 
+/// Dictation costs as much in silence as in speech. So it rests, and must not miss the first word afterwards. After a long rest
+/// it hears nothing any more when it is not told what time it is.
+@available(macOS 26, *)
+@Test(.enabled(if: SpokenFile.isPossible), .timeLimit(.minutes(1))) func dictationRestsWhileNobodySpeaks() async throws {
+    guard await Scribe.isReady(Locale(identifier: "en-US")) else { return }
+    let file = try SpokenFile("Open the calculator and add two numbers")
+    defer { try? FileManager.default.removeItem(at: file.url) }
+    let heard = OSAllocatedUnfairLock(initialState: [String]())
+    let listener = Listener([Locale(identifier: "en-US")], ear: try FileEar([.init(file.url, after: 0.5), .init(file.url, after: 40)], silence: 8.5, speed: 3)) { new in
+        if case .ended(let words) = new { heard.withLock { $0.append(words.text.lowercased()) } }
+    }
+    let watch = Task {
+        var rests = 0, was = false
+        while !Task.isCancelled {
+            let rest = await listener.rests
+            if rest, !was { rests += 1 }
+            was = rest
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return rests
+    }
+    try await listener.run()
+    watch.cancel()
+    #expect(await watch.value == 2)
+    let all = heard.withLock { $0 }
+    #expect(all.count == 2 && all.allSatisfy { $0.hasPrefix("open") && $0.contains("calculator") }, "\(all)")
+}
+
+/// Every sample is its own place in the sound, so anything lost, doubled or misplaced shows.
+@available(macOS 26, *)
+@Test func afterARestDictationGetsTheLastSecondToo() {
+    var nap = Nap(), time = 0, given: [(sound: [Int16], from: Int?)] = []
+    func hear(_ pieces: Int) {
+        for _ in 0..<pieces {
+            if let sound = nap.take((time..<(time + 800)).map { Int16(truncatingIfNeeded: $0) }) { given.append((sound, nil)) }
+            time += 800
+        }
+    }
+    hear(3)
+    #expect(given.flatMap(\.sound) == (0..<2400).map { Int16($0) } && nap.end() == nil)
+    nap.begin()
+    given = []
+    hear(500)
+    // It goes on resting, whoever says so again.
+    nap.begin()
+    #expect(given.isEmpty && nap.isOn)
+    let missed = nap.end()
+    #expect(missed?.from == time - 16_000 && missed?.sound == ((time - 16_000)..<time).map { Int16(truncatingIfNeeded: $0) } && !nap.isOn)
+    hear(1)
+    #expect(given.count == 1 && given[0].sound.first == Int16(truncatingIfNeeded: time - 800))
+    // A short one gives everything since it began.
+    nap.begin()
+    hear(2)
+    let short = nap.end()
+    #expect(short?.from == time - 1600 && short?.sound.count == 1600)
+}
+
 @available(macOS 26, *)
 @Test func aMicrophoneThatIsOffIsNoticed() async throws {
     guard await Scribe.isReady(Locale(identifier: "en-US")) else { return }

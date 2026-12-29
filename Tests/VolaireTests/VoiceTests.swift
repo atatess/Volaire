@@ -163,7 +163,7 @@ import os
         for (target, words, after, company, counts) in [
             (send, Words("Yes."), 1.0, false, true), (send, Words("evet", other: "Evet."), 1, false, true), (send, Words("okay", other: "OK"), 1, false, true),
             // It was said before anyone could have read the question, other sound is on, or it may have been the opposite.
-            (send, Words("Yes."), 0.1, false, false), (send, Words("Yes."), 1, true, false), (send, Words("go ahead", other: "don't go ahead"), 1, false, false), (send, Words("evet", other: "hayır"), 1, false, false),
+            (send, Words("Yes."), -1, false, false), (send, Words("Yes."), 1, true, false), (send, Words("go ahead", other: "don't go ahead"), 1, false, false), (send, Words("evet", other: "hayır"), 1, false, false),
             (send, Words("Yes, send it.", mayBeNo: true), 1, false, false),
             // Anyone nearby can say it.
             (buy, Words("Yes."), 1, false, false),

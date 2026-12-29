@@ -36,6 +36,8 @@ final class Voice {
     @ObservationIgnored var meant: (() -> Void)?
     /// Whether that is certain of the newest ones.
     @ObservationIgnored private(set) var isMeant = false
+    /// Only their wording speaks for it so far. In a room with other people that is not enough to say no to something, or to take the keyboard.
+    @ObservationIgnored private(set) var isGuess = false
     /// Someone who got an answer often has the next question after a while of reading.
     static let conversation = 90.0
     /// Words that were cut off when the microphone went off.
@@ -61,11 +63,15 @@ final class Voice {
     @ObservationIgnored private let reader: @MainActor () -> (any Reads)?
     /// Finds out whether words were meant for Volaire. Nil means that nobody can tell.
     @ObservationIgnored var judge: ((Words, OtherSound, [Addressee.Line]) -> Task<Bool?, Never>)?
+    /// Tells on this Mac whom words are for, as far as it can, and whether they are all that was said. Nil when it can tell nothing here.
+    @ObservationIgnored var look: ((Words, OtherSound, [Addressee.Line], _ isWhole: Bool) -> Task<Addressee.Look?, Never>)?
     /// Somebody speaks, and it will have to be judged.
     @ObservationIgnored var expect: (() -> Void)?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var listener: (any Listening)?
     @ObservationIgnored private var closing: Task<Void, Never>?
+    /// Tells macOS that somebody relies on it while it listens. An app without a window is slowed down to a tenth otherwise. The Mac may still go to sleep.
+    @ObservationIgnored private var activity: (any NSObjectProtocol)? { didSet { oldValue.map(ProcessInfo.processInfo.endActivity) } }
     /// Counts openings, so nothing comes in from a microphone that is already closed.
     @ObservationIgnored private var number = 0
     /// The user pressed the shortcut, so what is said until then is for Volaire.
@@ -75,71 +81,105 @@ final class Voice {
     /// The newest words came after the shortcut, and not by themselves.
     @ObservationIgnored private(set) var isInvited = false
     /// What is being said, after sentences whose verdict is still on its way.
-    @ObservationIgnored private var sentences: [Sentence] = []
-    /// What was heard lately, for Volaire or not. Nothing of a call, and gone with the microphone.
+    @ObservationIgnored private var sentences: [Sentence] = [] {
+        // Nobody waits for the answer about one that is gone, so nothing is sent for it any more.
+        didSet { for old in oldValue where !sentences.contains(where: { $0 === old }) { old.isDone = true } }
+    }
+    /// What was heard lately, for Volaire or not. Gone with the microphone.
     @ObservationIgnored private var lately: [Addressee.Line] = []
     /// When somebody last said something that was not for Volaire.
     @ObservationIgnored private var talked = Date.distantPast
     /// When the microphone goes off. Nil while Volaire works.
     @ObservationIgnored private var closes: Date?
+    /// The task that runs: after which sentence it began, and the one it began with. Nil when it was typed.
+    @ObservationIgnored private var task: (after: Int, cause: Sentence?)?
+    /// The one that is being passed on right now.
+    @ObservationIgnored private var current: Sentence?
+    /// How many sentences there have been.
+    @ObservationIgnored private var sentenceCount = 0
     /// Words are being taken back, and whether that has ended what they had started.
     @ObservationIgnored private var takingBack: (Bool, hasEnded: Bool) = (false, false)
-    /// The user is in a call, and nobody has asked Volaire to listen to what comes now.
+    /// The user is in a call, and this Mac cannot tell by itself what is for Volaire. So it has to be called.
     private(set) var hearsCall = false
     /// Nothing comes of the words being said, or not yet.
-    var ignores: Bool { sentences.last.map { $0.isDone || $0.trust == .none } ?? false }
+    var ignores: Bool { sentences.last.map { $0.isDone || trust($0) == .none } ?? false }
     /// What has been passed on of the words being said. Nil between two requests.
     @ObservationIgnored private var newest: Heard?
     /// When the sentence started that is being passed on.
     @ObservationIgnored private(set) var began = Date.distantPast
-    /// Listens as long as the panel is open, not just for a while after a request.
+    /// Listens until the user switches it off, not just for a while after a request.
     private(set) var staysOn: Bool
+    /// The Mac is locked or its screen sleeps, so nobody can be there to ask for anything.
+    @ObservationIgnored private var isAway = false
+    /// Listening ended by itself, and how often it has been tried again since. Only the first time looks as if nothing had happened.
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored private var tries = 0
+    /// Seconds until it is tried again.
+    @ObservationIgnored var pauses: [Double] = [1, 5, 20, 60, 300]
+
+    /// How certain it is that words are for Volaire.
+    private enum Trust {
+        /// The user asked for the microphone just now.
+        case full
+        /// Volaire works, or has just finished and this Mac does not rule the words out, or they sound like it, and the room is quiet.
+        /// It starts at once, but does not end before the verdict. So nothing that counts can happen, and a no takes it back.
+        case likely
+        /// Nothing comes of it without a yes.
+        case none
+    }
 
     /// Something somebody says, from the first sound to the silence after it.
+    ///
+    /// It only holds what has happened. What follows from that is worked out each time (`trust`), because calls, tasks and talk begin and end at any moment.
     private final class Sentence {
-        /// How certain it is that it is for Volaire.
-        enum Trust {
-            /// The user asked for the microphone just now.
-            case full
-            /// Volaire works or has just finished, and the room is quiet. It starts at once, but does not end before the verdict.
-            /// So nothing that counts can happen, and a no takes it back.
-            case likely
-            /// Nothing comes of it without a yes.
-            case none
-        }
-        /// `unsure` is a no about the first few words of a sentence that is likely to be for Volaire. People think while they speak.
-        enum Verdict { case open, yes, no, unsure }
-        var trust: Trust
-        /// The room was quiet when it began.
-        let isLikely: Bool
+        /// `missing` means that the model has not answered in time, `unsure` that it is too early to say, and `void` that it does not count any more.
+        enum Verdict { case open, yes, no, missing, unsure, void }
+        let number: Int
+        /// It came after the shortcut, or nobody can tell whom words are for and the room was quiet.
+        let isInvited: Bool
+        /// Volaire works, or has finished or asked something a moment before, and the room was quiet.
+        let isExpected: Bool
+        /// Volaire was called by its name.
+        var isNamed = false
+        /// This Mac takes it for a request by its words, or at least does not rule it out.
+        var isLikely = false, isPossible = false
         /// A call can begin later.
         var sound: OtherSound
         let began = Date()
         /// How the microphone was before it: until when words most likely are for Volaire, and when it goes off.
-        let attentive: Date, closes: Date?
+        var attentive: Date, closes: Date?
         /// By the letters of the words that were judged, in the order of asking. The words grow while someone speaks.
         var verdicts: [(words: String, answer: Verdict)] = []
         /// The words at each pause. A no about them is one, whenever it was asked for.
         var settled: Set<String> = []
         var words = Words("")
-        /// About all of the words so far.
-        var verdict: Verdict? { verdicts.last { $0.words == Voice.plain(words.text) }?.answer }
-        /// The newest one there is, which can be about fewer words.
-        var latest: Verdict? { verdicts.last { $0.answer != .open && $0.answer != .unsure }?.answer }
+        /// The model was asked about these words, or this Mac has ruled them out.
+        func isJudged(_ key: String) -> Bool { verdicts.contains { $0.words == key && $0.answer != .void } }
+        /// The newest answer of the model itself is a yes. A missing one can let words through as well, but only those it was about.
+        var hasYes: Bool { verdicts.last { $0.answer == .yes || $0.answer == .no }?.answer == .yes }
         /// Volaire knows that someone speaks, and that it is for it.
         var hasBegun = false, isKnown = false
         /// The newest words that have not been passed on, and how it ended.
         var waiting: Heard?, end: Heard?
         /// Nothing more comes of it.
-        var isDone = false
+        var isDone = false { didSet { if isDone { questions.forEach { $0.cancel() } } } }
+        /// What the model was asked about it.
+        var questions: [Task<Bool?, Never>] = []
         /// How many words there were at each pause.
         var breaks: [Int] = []
-        /// In a call: nothing of it has left this Mac, and at which word somebody called Volaire.
-        var isPrivate = false, called: Int?
+        /// In a call: at which word somebody called Volaire.
+        var called: Int?
         var asked = Date.distantPast
+        /// How many words there were when this Mac looked at them last, how many looks have not ended yet, and which whole sentences it has looked at.
+        var looked = 0, looks = 0, seen: Set<String> = []
+        /// Whole sentences that this Mac has ruled out. Nobody else gets to know them, later neither.
+        var kept: Set<String> = []
+        /// Words, as they stood, that this Mac does not rule out.
+        var cleared: Set<String> = []
 
-        init(_ trust: Trust, _ sound: OtherSound, attentive: Date, closes: Date?) {
-            (self.trust, isLikely, self.sound, self.attentive, self.closes) = (trust, trust == .likely, sound, attentive, closes)
+        init(_ number: Int, _ sound: OtherSound, isInvited: Bool, attentive: Date, closes: Date?) {
+            (self.number, self.isInvited, self.sound, self.attentive, self.closes) = (number, isInvited, sound, attentive, closes)
+            isExpected = sound.isQuiet && Date() < attentive
         }
     }
 
@@ -151,19 +191,23 @@ final class Voice {
         makeEar = ear
         proven = Set(defaults.stringArray(forKey: "voiceMicrophones") ?? [])
         wanted = defaults.bool(forKey: "voice")
-        staysOn = defaults.bool(forKey: "voiceStaysOn")
+        staysOn = defaults.object(forKey: "voiceStaysOn") as? Bool ?? true
     }
 
     /// Other apps make sound, or people talk to each other. So not every word is the user's.
     var hasCompany: Bool { isTalkedOver || !othersSound().isQuiet }
     /// Something was said a moment ago that was not for Volaire.
-    private var isTalkedOver: Bool { talked.timeIntervalSinceNow > -60 }
+    var isTalkedOver: Bool { talked.timeIntervalSinceNow > -60 }
     static var isPossible: Bool { if #available(macOS 26, *) { true } else { false } }
     var isOpen: Bool { state == .on || state == .opening }
+    /// On, or about to be tried again after a fault.
+    var isInUse: Bool { isOpen || retry != nil || listener != nil }
 
     /// Loads the recogniser ahead of the first words. Does not touch the microphone.
     func warm() {
         guard #available(macOS 26, *), Self.isPossible else { return }
+        // The first time, this takes a tenth of a second.
+        Task.detached { [othersSound] in _ = othersSound() }
         Task {
             await findLanguages()
             guard wanted, language != nil else { return }
@@ -189,32 +233,54 @@ final class Voice {
     /// The panel was called up, so the next words are for Volaire.
     func summon() { if wanted { open() } }
 
-    /// Whether the microphone stays on as long as the panel is open.
+    /// Listens again, or from the start of the app on. Nobody has called it up, so the words have to show whom they are for.
+    func resume() { if wanted, staysOn, !isOpen, !isAway { open(isCalled: false) } }
+
+    /// Nobody is there, or somebody is again.
+    func away(_ isAway: Bool) {
+        let wasAway = self.isAway
+        self.isAway = isAway
+        if !isAway { if wasAway { resume() } } else if !wasAway || isInUse { close() }
+    }
+
+    /// Whether the microphone stays on until the user switches it off.
     func stayOn(_ on: Bool) {
         staysOn = on
         defaults.set(on, forKey: "voiceStaysOn")
-        guard isOpen else { return }
+        guard isOpen else { return resume() }
         // While Volaire works, it stays on anyway.
-        if on { closing?.cancel() } else if attentive != .distantFuture { rest(after: 8) }
+        if on { close(at: nil) } else if attentive != .distantFuture { rest(after: 8) }
     }
 
-    private func open() {
+    /// `isRetry` keeps what the user sees as it is until it works. A Mac without a microphone would otherwise look busy every few minutes.
+    private func open(isCalled: Bool = true, isRetry: Bool = false) {
         // The recogniser would bring what was said before the shortcut along with the next words. That was not for Volaire.
-        if isOpen, ignores { close() }
-        addressed = Date() + 10
-        hearsCall = false
-        rest(after: 45)
+        // And between two tries, there is no microphone that is on.
+        if isOpen, ignores || retry != nil { close(keepsRequests: true) }
+        retry?.cancel()
+        retry = nil
+        if isCalled {
+            addressed = Date() + 10
+            hearsCall = false
+        }
+        // When it comes back while Volaire works, corrections go on as before.
+        if attentive == .distantFuture { close(at: nil) } else { rest(after: isCalled ? 45 : 0) }
         if isOpen { return wonder() }
         doubt = nil
         if case .loading = state { return }
         guard #available(macOS 26, *) else { return state = .failed(.unsupported) }
         number += 1
         let mine = number
-        state = .opening
+        // One that is still being tried makes room for this one.
+        if let old = listener {
+            listener = nil
+            Task { await old.close() }
+        }
+        if !isRetry { state = .opening }
         Task {
             // Known since the start of the app, unless that was a moment ago.
             if language == nil { await findLanguages() }
-            guard mine == number, state == .opening else { return }
+            guard mine == number, state == .opening || isRetry else { return }
             do {
                 let tongues = tongues
                 guard !tongues.isEmpty else { throw VoiceIssue.language("your language") }
@@ -237,18 +303,38 @@ final class Voice {
                 if mine == number { close() }
             } catch {
                 guard mine == number else { return }
+                // It went well for a while, so this is a new fault.
+                if let tally, tally.since.timeIntervalSinceNow < -60 { tries = 0 }
+                let issue = error as? VoiceIssue ?? .microphone, isAgain = tries > 0
                 close()
-                state = .failed(error as? VoiceIssue ?? .microphone)
-                wentOff?("Listening failed: \((error as? VoiceIssue ?? .microphone).localizedDescription)")
+                if !isAgain { wentOff?("Listening failed: \(issue.localizedDescription)") }
+                state = tryAgain(after: issue) && !isAgain ? .opening : .failed(issue)
             }
         }
+    }
+
+    /// Headphones come and go, and a recogniser that runs for days can stop. Whoever left the microphone on expects it to go on.
+    private func tryAgain(after issue: VoiceIssue) -> Bool {
+        guard staysOn, wanted, !isAway, issue == .microphone || issue == .stopped else { return false }
+        let pause = pauses[min(tries, pauses.count - 1)], isFirst = tries == 0
+        tries += 1
+        retry = Task { [weak self] in
+            // It can be called off when the pause is over already.
+            guard (try? await Task.sleep(for: .seconds(pause))) != nil, !Task.isCancelled, let self else { return }
+            retry = nil
+            if isFirst { state = .off }
+            // It may no longer be meant to stay on.
+            if staysOn { open(isCalled: false, isRetry: !isFirst) }
+        }
+        return true
     }
 
     /// macOS prepares the reader when it sees it for the first time, and nobody waits for that. It joins in when it is ready.
     @available(macOS 26, *)
     private func read(with listener: Listener, _ mine: Int) async {
-        for _ in 0..<60 {
-            guard (try? await Task.sleep(for: .seconds(1))) != nil, mine == number else { return }
+        var wait = 1.0
+        while (try? await Task.sleep(for: .seconds(wait))) != nil, mine == number {
+            wait = min(wait * 1.05, 60)
             guard let english = reader() else { continue }
             isRead = true
             return await listener.use(english)
@@ -256,15 +342,19 @@ final class Voice {
     }
 
     /// Nobody can tell whether a sentence was over that is cut off here. So it does not run, and is given back.
-    func close() {
-        let last = newest
-        newest = nil
-        (sentences, lately, talked, closes) = ([], [], .distantPast, nil)
+    /// `keepsRequests` is for a new start: what was over before it only waits for its answer, and that still counts.
+    func close(keepsRequests: Bool = false) {
+        let kept = keepsRequests ? sentences.filter { $0.end != nil && !$0.isDone } : [], last = kept.isEmpty ? newest : nil
+        if kept.isEmpty { newest = nil }
+        (sentences, lately, closes) = (kept, [], nil)
         number += 1
         closing?.cancel()
+        retry?.cancel()
+        retry = nil
         let listener = listener
         self.listener = nil
         Task { await listener?.close() }
+        activity = nil
         state = .off
         (words, level) = ("", 0)
         doubting?.cancel()
@@ -274,6 +364,8 @@ final class Voice {
         tally = nil
         guard let last else { return }
         heard?(.nothing)
+        // Somebody else's words are no draft.
+        if isGuess { return }
         switch last {
         case .words(let text): left?(text)
         case .paused(let words): left?(words.text)
@@ -321,12 +413,14 @@ final class Voice {
     }
 
     /// Someone is saying something to Volaire, or may have done so.
-    private var isAwaited: Bool { newest != nil || sentences.contains { !$0.isDone && $0.verdict == .open } }
+    private var isAwaited: Bool { newest != nil || sentences.contains { !$0.isDone && (verdict($0) == .open || $0.looks > 0) } }
     /// Or may be about to.
     private var isBusy: Bool { isAwaited || sentences.contains { !$0.isDone && $0.end == nil } }
 
     /// Volaire works, so corrections can come at any time.
     func stay() {
+        // It can wait for a yes in between and go on. That is still the same task.
+        if task == nil { task = (current?.number ?? sentenceCount, current) }
         attentive = .distantFuture
         close(at: nil)
     }
@@ -336,10 +430,20 @@ final class Voice {
     func workEnded(asking: Bool, led: Bool) {
         // Words that were taken back are no work that ended, and the rest of the sentence can still be for Volaire.
         guard !takingBack.0 else { return takingBack.hasEnded = true }
+        (attentive, task) = (.distantPast, nil)
         guard isOpen else { return }
         let isUseless = judge == nil ? !othersSound().isQuiet || !(asking || led || isInvited) : !(asking || led || isInvited || staysOn)
         // What is still being said, or judged, may be the next request.
-        if isUseless, !isBusy { close() } else { rest(after: asking ? 30 : 8, briefly: isUseless, upTo: Self.conversation) }
+        if isUseless, !isBusy { return close() }
+        rest(after: asking ? 30 : 8, briefly: isUseless, upTo: Self.conversation)
+        // Nothing is left to correct, so the rest of it is looked at like any other words.
+        for sentence in sentences where sentence.attentive == .distantFuture { (sentence.attentive, sentence.closes) = (attentive, closes) }
+    }
+
+    /// The user writes now. It goes on listening, but words have to show again whom they are for.
+    func unattend() {
+        guard attentive != .distantFuture else { return }
+        (addressed, attentive) = (.distantPast, .distantPast)
     }
 
     /// The rest of what is being said has no meaning any more.
@@ -360,9 +464,12 @@ final class Voice {
         trace?("voice", "\(event)")
         let (event, isCall) = Self.called(event)
         if isCall { return called(event) }
+        // A call can begin at any word, and from then on other rules hold.
+        if let sentence = sentences.last, sentence.end == nil, !sentence.isInvited { noticeCall(sentence) }
         switch event {
         case .ready:
             state = .on
+            activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Listening")
             tally = (Date(), Microphone.name ?? "?", 0, 0, 0)
             wonder()
             heard?(event)
@@ -371,14 +478,14 @@ final class Voice {
         case .words(let text): take(event, Words(text))
         case .paused(let said):
             let sentence = sentences.last
-            if let sentence, ignores || sentences.count > 1 { stop(said, sentence) }
+            if let sentence, ignores || sentences.count > 1 || !sentence.sound.recording.isEmpty { stop(said, sentence) }
             sentence?.breaks.append(Self.count(said.text))
             take(event, said)
         case .ended(let said):
             // The shortcut covers one request.
             addressed = .distantPast
             // It starts at once in a quiet room, but its end waits for the verdict. A stop at its end does not.
-            if let sentence = sentences.last, sentence.trust == .likely, sentence.end == nil, !sentence.isDone { stop(said, sentence) }
+            if let sentence = sentences.last, trust(sentence) == .likely, sentence.end == nil, !sentence.isDone { stop(said, sentence) }
             take(event, said)
         case .nothing: take(event, Words(""))
         }
@@ -417,19 +524,31 @@ final class Voice {
         heard?(.paused(Words("Stop")))
     }
 
+    private static func text(of event: Heard) -> String {
+        switch event {
+        case .words(let text): text
+        case .paused(let words), .ended(let words): words.text
+        default: ""
+        }
+    }
+
     private static func count(_ text: String) -> Int { text.split(whereSeparator: \.isWhitespace).count }
 
     private func begin() {
         isInvited = Date() < addressed
         let sound = othersSound()
-        hearsCall = !isInvited && !sound.recording.isEmpty
+        hearsCall = !isInvited && !sound.recording.isEmpty && look == nil
+        // Volaire can also work because of words that turn out to be for somebody else. Then all is as it was before them.
+        let cause = isWanted ? nil : task?.cause
+        sentenceCount += 1
         // Without anyone who can tell, a quiet room is the only sign.
-        let isLikely = sound.isQuiet && (judge == nil || !isTalkedOver && Date() < attentive)
-        let sentence = Sentence(isInvited || isLikely && judge == nil ? .full : isLikely ? .likely : .none, sound, attentive: attentive, closes: closes)
+        let sentence = Sentence(sentenceCount, sound, isInvited: isInvited || judge == nil && sound.isQuiet, attentive: cause?.attentive ?? attentive, closes: cause.map(\.closes) ?? closes)
         // One that never ended has nothing to say any more.
         sentences.removeAll { $0.end == nil }
         sentences.append(sentence)
-        if sentence.trust != .full { expect?() }
+        // A noise is no reason to open a connection. When this Mac looks at the words first, there is time for it once they come.
+        let trust = trust(sentence)
+        if trust == .likely || trust == .none && look == nil { expect?() }
     }
 
     private func take(_ event: Heard, _ words: Words) {
@@ -437,7 +556,7 @@ final class Voice {
         if sentences.last.map({ $0.end != nil }) ?? true { begin() }
         guard let sentence = sentences.last else { return }
         var (event, words) = (event, words)
-        if sentence.trust != .full, let (own, isAlone) = own(words, sentence) {
+        if !sentence.isInvited, let (own, isAlone) = own(words, sentence) {
             if isAlone { return called(event) }
             words = own
             switch event {
@@ -449,26 +568,97 @@ final class Voice {
         }
         var isWhole = true
         switch event {
-        case .ended, .nothing: sentence.end = event
+        case .ended, .nothing:
+            sentence.end = event
+            // What the recogniser has taken back since goes nowhere, whatever is said to the rest.
+            if let waiting = sentence.waiting, Self.plain(Self.text(of: waiting)) != Self.plain(words.text) { sentence.waiting = nil }
         case .words: (sentence.waiting, isWhole) = (event, false)
         default: sentence.waiting = event
         }
         guard !words.text.isEmpty else { return }
         if sentence.words.text.isEmpty, let tally {
             self.tally?.heard += 1
+            // It works. That it was opened proves nothing yet.
+            tries = 0
             doubting?.cancel()
             doubt = nil
             if proven.insert(tally.name).inserted { defaults.set(Array(proven), forKey: "voiceMicrophones") }
         }
+        if sentence.words.text.isEmpty, trust(sentence) == .none, look != nil { expect?() }
         sentence.words = words
-        guard !sentence.isDone, sentence.trust != .full else { return }
+        guard !sentence.isDone, !sentence.isInvited else { return }
+        if isWhole { sentence.settled.insert(Self.plain(words.text)) }
         // The first words of a long sentence can already tell, and then more of it starts before its end.
-        if isWhole {
-            let key = Self.plain(words.text)
-            sentence.settled.insert(key)
-            for index in sentence.verdicts.indices where sentence.verdicts[index].words == key && sentence.verdicts[index].answer == .unsure { sentence.verdicts[index].answer = .no }
+        let count = Self.count(words.text)
+        if look != nil, !sentence.hasYes {
+            if !Addressee.isNamed(words) {
+                // From the third word on, and then with every other one, so it can begin while someone still speaks.
+                // While Volaire works it has begun already, and what is clearly for others is taken back all the same.
+                // Once it has begun, no word goes on without a look.
+                let hasBegun = trust(sentence) == .likely && !isCorrection(sentence)
+                if isWhole || count > (hasBegun ? sentence.looked : max(2, sentence.looked + 1)) { look(at: words, of: sentence, isWhole: isWhole) }
+                return
+            }
+            // Whoever is called by name need not wait.
+            sentence.isNamed = true
+            sentence.cleared.insert(Self.plain(words.text))
         }
-        if isWhole || sentence.verdicts.isEmpty && Self.count(words.text) > 4 { ask(sentence) }
+        // Once the model has let it in, the rest may be judged as well, in a call too.
+        if isWhole || sentence.verdicts.isEmpty && count > 4 { ask(sentence, words, isCleared: sentence.hasYes) }
+    }
+
+    /// Looks at the words on this Mac first. Most of what is said in a room is for somebody else, and much of that never leaves it.
+    private func look(at words: Words, of sentence: Sentence, isWhole: Bool) {
+        let key = Self.plain(words.text), count = Self.count(words.text), started = Date()
+        // The end often brings nothing new after the last pause.
+        guard let look, !sentence.isJudged(key), !isWhole || sentence.seen.insert(key).inserted else { return }
+        let isCall = noticeCall(sentence)
+        (sentence.looked, sentence.looks) = (count, sentence.looks + 1)
+        // The first words are ruled out more easily, because more are to come. Of one that has begun, that would only hold up the rest.
+        let answer = look(words, sentence.sound, lately.filter { $0.at.timeIntervalSinceNow > -90 }, isWhole || trust(sentence) == .likely)
+        Task { [weak self] in
+            let found = await answer.value
+            guard let self else { return }
+            sentence.looks -= 1
+            trace?("look", "\(found.map { "\($0)" } ?? "nothing to go by") after \(String(format: "%.2f", Date().timeIntervalSince(started))) s: \(words.text)")
+            // The microphone can be off by now.
+            guard !sentence.isDone, sentences.contains(where: { $0 === sentence }) else { return pass() }
+            // Or a look at more of the words has come first.
+            let isNewest = isWhole || count == sentence.looked
+            if !isCall, noticeCall(sentence) {
+                // A call has begun meanwhile, and there more is for others.
+                sentence.seen.remove(key)
+                return isNewest ? self.look(at: words, of: sentence, isWhole: isWhole) : pass()
+            }
+            if found != .other { sentence.cleared.insert(key) }
+            guard isNewest else { return pass() }
+            if found == .likely { sentence.isLikely = true }
+            if found != .other { sentence.isPossible = true }
+            switch found {
+            case .likely:
+                // Once about the first words, so the question about all of them need not wait.
+                if isWhole || !sentence.verdicts.contains(where: { $0.answer == .open || $0.answer == .yes }) { ask(sentence, words, isCleared: true) }
+            case .open: if isWhole || count > 4 && sentence.verdicts.isEmpty { ask(sentence, words, isCleared: true) }
+            // The first words rule nothing out. The rest is still to come.
+            case .other:
+                guard isWhole, !sentence.isJudged(key) else { break }
+                sentence.kept.insert(key)
+                sentence.verdicts.append((key, .no))
+            case nil:
+                if !sentence.sound.recording.isEmpty { hearsCall = !isInvited }
+                if isWhole || count > 4 && sentence.verdicts.isEmpty { ask(sentence, words, hasLooked: true) }
+            }
+            pass()
+        }
+    }
+
+    /// A call can begin in the middle of a sentence.
+    @discardableResult private func noticeCall(_ sentence: Sentence) -> Bool {
+        guard sentence.sound.recording.isEmpty else { return true }
+        let sound = othersSound()
+        guard !sound.recording.isEmpty else { return false }
+        (sentence.sound, hearsCall) = (sound, look == nil)
+        return true
     }
 
     /// In a call, only what follows the name is for Volaire. What was said in the same breath before it stays on this Mac.
@@ -491,68 +681,144 @@ final class Voice {
         return (Words(call?.text ?? mine, tongue: words.tongue, breaks: call?.breaks ?? left, mayBeNo: words.mayBeNo), call?.isAlone == true)
     }
 
-    /// In a call, other people hear and say much that is nobody's business. So nothing of it is sent, unless Volaire is called by its name.
-    private func ask(_ sentence: Sentence) {
-        let words = sentence.words, key = Self.plain(words.text)
-        guard sentence.verdict == nil else { return }
+    /// In a call, much is said that is nobody's business. So nothing of it is sent, unless Volaire is called by its name,
+    /// or this Mac has looked at the words and cannot rule out that they are for Volaire.
+    private func ask(_ sentence: Sentence, _ words: Words, isCleared: Bool = false, hasLooked: Bool = false) {
+        let key = Self.plain(words.text)
+        guard !sentence.isJudged(key) else { return }
         // Someone may talk for minutes. The end is always judged, and until then now and then is enough.
-        if sentence.end == nil, sentence.verdicts.count(where: { $0.answer == .open }) > 1 || sentence.verdicts.count > 3 && sentence.asked.timeIntervalSinceNow > -5 { return }
-        let sound = othersSound()
-        if sentence.sound.recording.isEmpty, !sound.recording.isEmpty { (sentence.sound, hearsCall) = (sound, true) }
-        guard let judge, sentence.sound.recording.isEmpty || Addressee.isNamed(words) else {
-            sentence.isPrivate = true
+        if sentence.end == nil, sentence.verdicts.count(where: { $0.answer == .open }) > 1 || sentence.verdicts.count > 3 && sentence.asked.timeIntervalSinceNow > -5 {
+            // So the end has to be looked at once more.
+            sentence.seen.remove(key)
+            return
+        }
+        noticeCall(sentence)
+        guard let judge, sentence.sound.recording.isEmpty || isCleared || Addressee.isNamed(words) else {
+            // The call has begun in the middle of the sentence.
+            if judge != nil, look != nil, !hasLooked { return look(at: words, of: sentence, isWhole: sentence.settled.contains(key)) }
             return sentence.verdicts.append((key, .no))
         }
-        sentence.isPrivate = false
         let index = sentence.verdicts.count
         sentence.verdicts.append((key, .open))
         sentence.asked = Date()
-        let asked = Date(), answer = judge(words, sentence.sound, Array(lately.filter { $0.at.timeIntervalSinceNow > -90 }.suffix(4)))
+        let asked = Date(), answer = judge(words, sentence.sound, context)
+        sentence.questions.append(answer)
         Task { [weak self] in
             let isAimed = await answer.value
             guard let self else { return }
             trace?("aimed", "\(isAimed.map { $0 ? "yes" : "no" } ?? "no answer") after \(String(format: "%.2f", Date().timeIntervalSince(asked))) s: \(words.text)")
-            // Without an answer it is as before: in a quiet room it is the user.
-            sentence.verdicts[index].answer = isAimed ?? sentence.isLikely ? .yes : sentence.settled.contains(key) || !sentence.isLikely ? .no : .unsure
+            sentence.verdicts[index].answer = isAimed.map { $0 ? .yes : .no } ?? .missing
             pass()
         }
     }
 
+    /// What the model gets to know of the time before. Of other people's talk that is one sentence at most, the last one, and nothing from a call.
+    /// Of one that this Mac has ruled out it only learns that there was one.
+    private var context: [Addressee.Line] {
+        let lines = lately.filter { !$0.isFromCall && $0.at.timeIntervalSinceNow > -90 }.suffix(4)
+        return lines.enumerated().filter { $0.element.isAimed || $0.offset == lines.count - 1 }.map { $0.element.isKept ? Addressee.Line(text: "", isAimed: false, isKept: true, at: $0.element.at) : $0.element }
+    }
+
     private nonisolated static func plain(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+
+    // MARK: Whom it is for
+
+    /// The user wants the task that runs. They have typed it, or it is certain by now that the words were theirs.
+    private var isWanted: Bool { task?.cause.map { $0.isKnown || $0.isInvited || $0.isDone } ?? true }
+
+    /// It was said while Volaire works on something the user wants. So it can be a correction and goes on at once.
+    private func isCorrection(_ sentence: Sentence) -> Bool { attentive == .distantFuture && isWanted && task.map { sentence.number > $0.after } == true }
+
+    /// Why this Mac lets words through before the model has said anything: because of what is going on, or only because they sound like a request.
+    private enum Reason { case moment, guess }
+
+    private func reason(_ sentence: Sentence) -> Reason? {
+        // With music, a video or a call, only the model can tell.
+        guard sentence.sound.isQuiet else { return nil }
+        if sentence.isNamed { return .moment }
+        // When somebody else was talked to a moment ago, nothing goes into a running task by itself.
+        if isTalkedOver, attentive == .distantFuture, task?.cause !== sentence { return nil }
+        if isCorrection(sentence) || sentence.isExpected && !isTalkedOver && (look == nil || sentence.isPossible) { return .moment }
+        return sentence.isLikely ? .guess : nil
+    }
+
+    /// Whether these words may go further without a yes about them: this Mac has not ruled them out, or need not look at them at all.
+    private func isSeen(_ key: String, _ sentence: Sentence) -> Bool { look == nil || sentence.hasYes || isCorrection(sentence) || sentence.cleared.contains(key) }
+
+    /// What an answer means now.
+    private func answer(_ verdict: (words: String, answer: Sentence.Verdict), _ sentence: Sentence) -> Sentence.Verdict {
+        guard verdict.answer == .missing || verdict.answer == .no else { return verdict.answer }
+        let reason = reason(sentence)
+        // “Look up blue” can mean anything. People think while they speak, so a no to that waits for the rest, if there is a reason to.
+        func counts(_ words: String) -> Bool { reason == nil || sentence.settled.contains(words) || sentence.end != nil && words == Self.plain(sentence.words.text) }
+        // When none came, the one before it counts. Without any, whoever has just asked for something in a quiet room is the user. A guess is no reason to think so.
+        if verdict.answer == .missing, let reason, isSeen(verdict.words, sentence), sentence.verdicts.last(where: { $0.answer == .yes || $0.answer == .no && counts($0.words) }).map({ $0.answer == .yes }) ?? (reason == .moment) { return .yes }
+        return counts(verdict.words) ? .no : .unsure
+    }
+
+    /// About all of the words so far.
+    private func verdict(_ sentence: Sentence) -> Sentence.Verdict? {
+        let key = Self.plain(sentence.words.text)
+        return sentence.verdicts.last { $0.words == key && $0.answer != .void }.map { answer($0, sentence) }
+    }
+
+    /// A yes about fewer words lets it in, and a no about them counts until somebody knows better. The answer to all of them comes first,
+    /// also when one about other words came in after it.
+    private func isAimed(_ sentence: Sentence) -> Bool? {
+        for answer in [verdict(sentence)] + sentence.verdicts.reversed().lazy.map({ self.answer($0, sentence) }) where answer == .yes || answer == .no { return answer == .yes }
+        return nil
+    }
+
+    private func trust(_ sentence: Sentence) -> Trust {
+        if sentence.isInvited { return .full }
+        return isAimed(sentence) ?? (reason(sentence) != nil) ? .likely : .none
+    }
 
     /// Passes on what is certain enough, in the order in which it was said.
     private func pass() {
+        defer { current = nil }
         while let sentence = sentences.first {
-            // A no about fewer words counts until somebody knows better.
-            let verdict = sentence.verdict, isNo = verdict == .no || verdict != .yes && sentence.latest == .no
-            // A yes about fewer words lets it in. All of them are judged once more before it ends.
-            if sentence.trust == .none, (verdict == .no ? .no : sentence.latest) == .yes { sentence.trust = .likely }
-            if !sentence.isDone, sentence.trust != .none {
-                isMeant = sentence.trust == .full || !isNo && (verdict == .yes || sentence.latest == .yes)
-                if !sentence.hasBegun {
-                    (sentence.hasBegun, began) = (true, sentence.began)
-                    give(.began)
+            current = sentence
+            askAgain()
+            if !sentence.isDone {
+                let trust = trust(sentence), isAimed = isAimed(sentence)
+                if trust != .none || sentence.hasBegun {
+                    isMeant = trust == .full || isAimed == true
+                    isGuess = !isMeant && reason(sentence) != .moment
                 }
-                if sentence.trust == .likely, isNo { takeBack(sentence) } else if let waiting = sentence.waiting {
-                    sentence.waiting = nil
-                    give(waiting)
-                }
-                if isMeant, sentence.trust != .none, !sentence.isKnown, !sentence.isDone {
-                    sentence.isKnown = true
-                    meant?()
-                }
+                if trust != .none {
+                    if !sentence.hasBegun {
+                        (sentence.hasBegun, began) = (true, sentence.began)
+                        give(.began)
+                    }
+                    // Every word that goes any further passes here.
+                    if trust == .full || verdict(sentence) == .yes || isSeen(Self.plain(sentence.words.text), sentence), let waiting = sentence.waiting {
+                        sentence.waiting = nil
+                        give(waiting)
+                    }
+                    if isMeant, !sentence.isKnown, !sentence.isDone {
+                        sentence.isKnown = true
+                        // It may have been said before the task was typed that it goes into. What came after it can still be about it.
+                        if let task { self.task?.after = min(task.after, sentence.number) }
+                        meant?()
+                        askAgain()
+                    }
+                } else if sentence.hasBegun, isAimed == false { takeBack(sentence) }
             }
             guard let end = sentence.end else { return }
             if case .ended(let said) = end {
-                guard sentence.isDone || sentence.trust == .full || verdict == .yes || verdict == .no else { return }
+                let verdict = verdict(sentence), isAimed = sentence.isInvited || verdict == .yes
+                // Nothing comes after it before that is clear. But nobody waits when nothing is on its way.
+                guard sentence.isDone || isAimed || verdict == .no || sentence.looks == 0 && verdict != .open else { return }
                 if !sentence.isDone {
-                    if verdict == .no { talked = Date() }
-                    if !sentence.isPrivate { lately = lately.suffix(5) + [Addressee.Line(text: said.text, isAimed: verdict != .no)] }
+                    if !isAimed { talked = Date() }
+                    lately = lately.suffix(5) + [Addressee.Line(text: said.text, isAimed: isAimed, isFromCall: !isAimed && !sentence.sound.recording.isEmpty,
+                                                              isKept: !isAimed && sentence.kept.contains(Self.plain(sentence.words.text)))]
                 }
-                if !sentence.isDone, sentence.trust != .none {
+                if !sentence.isDone, isAimed {
                     spoke(said.tongue)
                     give(end)
-                }
+                } else if !sentence.isDone, sentence.hasBegun { takeBack(sentence) }
             } else if sentence.hasBegun, !sentence.isDone { give(end) }
             sentences.removeAll { $0 === sentence }
         }
@@ -560,15 +826,31 @@ final class Voice {
 
     /// It was for someone else, so whatever it has started is taken back. The rest of it can still be for Volaire.
     private func takeBack(_ sentence: Sentence) {
-        (sentence.trust, sentence.hasBegun, sentence.isKnown, sentence.waiting) = (.none, false, false, nil)
+        (sentence.hasBegun, sentence.isKnown, sentence.waiting) = (false, false, nil)
         takingBack = (true, false)
         give(.nothing)
         let hasEnded = takingBack.hasEnded
         takingBack = (false, false)
+        guard hasEnded else {
+            // Volaire still works, so that was not because of these words.
+            if task?.cause === sentence { task?.cause = nil }
+            return
+        }
+        // The work before it can have ended at the same moment. Volaire does nothing now, whatever was going on then.
+        (attentive, task) = (min(sentence.attentive, Date() + 8), nil)
+        for next in sentences where next !== sentence { (next.attentive, next.closes) = (attentive, sentence.closes) }
+        guard isOpen else { return }
         // The microphone goes off when it would have without these words.
-        guard hasEnded, isOpen else { return }
-        attentive = sentence.attentive
-        close(at: sentence.closes.map { max($0, Date() + 2) })
+        close(at: staysOn && judge != nil ? nil : sentence.closes.map { max($0, Date() + 2) })
+    }
+
+    /// This Mac has ruled words out without knowing that they can be a correction. “No, the red ones” sounds like talk between people then.
+    private func askAgain() {
+        for sentence in sentences where !sentence.kept.isEmpty && !sentence.isDone && isCorrection(sentence) && !noticeCall(sentence) {
+            for index in sentence.verdicts.indices where sentence.kept.contains(sentence.verdicts[index].words) { sentence.verdicts[index].answer = .void }
+            sentence.kept = []
+            ask(sentence, sentence.words, isCleared: true)
+        }
     }
 
     private func give(_ event: Heard) {
@@ -640,7 +922,7 @@ final class Voice {
     /// Switches a language on or off. One that is missing is fetched from Apple, and the user asks for that by choosing it.
     func choose(_ locale: Locale) {
         guard let index = languages.firstIndex(where: { $0.locale == locale }) else { return }
-        let wasOpen = isOpen, isNew = !languages[index].ready
+        let wasOpen = isInUse, isNew = !languages[index].ready
         // The last one stays.
         if languages[index].used, languages.count(where: \.used) < 2 { return }
         close()

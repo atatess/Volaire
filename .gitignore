@@ -26,6 +26,7 @@ traces/
 private/
 runs/
 *.jsonl
+!Scripts/hunch/test.jsonl
 *.log
 *.sqlite*
 *.gguf

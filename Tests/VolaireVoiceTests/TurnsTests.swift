@@ -335,7 +335,7 @@ private func afterASentence(_ sound: Double = 0.3) -> Stage {
     stage.play(2, -70)
     #expect(stage.heard.contains { $0.what == .paused(Words("Open Spotify", other: "Open Spot if I.")) })
     var same = Stage()
-    same.second = "open Spotify."
+    same.second = "in.... open Spotify."
     same.say("Open Spotify")
     same.play(2, -70)
     #expect(same.heard.contains { $0.what == .ended(Words("Open Spotify")) })
@@ -392,4 +392,30 @@ private func afterASentence(_ sound: Double = 0.3) -> Stage {
 @Test func openEndsAreKnownInBothLanguages() {
     for text in ["Send it to", "Open Spotify and", "Spotify'ı aç ve", "Call it, um", "a list of milk,"] { #expect(Turns.asksForMore(text)) }
     for text in ["Send it to Ali", "Spotify'ı aç", "Stop.", "", "20"] { #expect(!Turns.asksForMore(text)) }
+}
+
+/// Whoever types makes a sound all the time. That is no reason to stay awake.
+@Test func clicksAreNoReasonToStayAwake() {
+    var turns = Turns()
+    func play(_ seconds: Double, _ level: Double) { for _ in 0..<Int((seconds / 0.02).rounded()) { _ = turns.sound(level, lasting: 0.02) } }
+    play(1, -70)
+    play(0.4, -20)
+    #expect(!turns.isStill(for: 0))
+    play(12, -70)
+    #expect(turns.isStill(for: 6) && !turns.isStill(for: 12))
+    for _ in 0..<5 {
+        play(0.02, -20)
+        #expect(turns.isStill(for: 6))
+        play(1, -70)
+    }
+    // Somebody speaks.
+    play(0.1, -20)
+    #expect(!turns.isStill(for: 0.1))
+}
+
+@Test func whatTheSecondHearingMakesOfSilenceIsLeftOut() {
+    for (written, meant) in [(".... Open the calculator", "Open the calculator"), ("in.... Show me the cheapest flight", "Show me the cheapest flight"), ("… Open it", "Open it"),
+                             ("Open the calculator", "Open the calculator"), ("No. Not that one", "No. Not that one"), ("3.5 is enough", "3.5 is enough"), ("Wait... no", "Wait... no")] {
+        #expect(Turns.withoutDots(written) == meant)
+    }
 }

@@ -30,6 +30,14 @@ public actor Listener: Listening {
     private var turns: Turns
     private var scribe: Scribe?
     private var closed = false
+    /// One that was slow waits here for another chance, until this time.
+    private var spare: (reader: any Reads, until: Double)?
+    private var nap = Nap()
+    var rests: Bool { nap.isOn }
+    /// Seconds of silence before it rests.
+    static let rest = 6.0
+    /// Seconds until a reader that was given up is tried again.
+    static let chance = 60.0
     /// Why listening has to end by itself.
     private var issue: VoiceIssue?
     /// Stands still while the Mac sleeps.
@@ -53,8 +61,8 @@ public actor Listener: Listening {
 
     /// The reader was not ready when this began. macOS prepares it for a while the first time.
     public func use(_ reader: any Reads) {
-        guard self.reader == nil, let english, failures == 0 else { return }
-        self.reader = reader
+        guard self.reader == nil, let english else { return }
+        (self.reader, spare, failures) = (reader, nil, 0)
         turns.startReading(english)
     }
 
@@ -92,7 +100,7 @@ public actor Listener: Listening {
                 silent = samples.contains { $0 != 0 } ? -1 : silent + samples.count
                 if silent > Int(4 * Scribe.rate) { throw VoiceIssue.microphone }
             }
-            await scribe.hear(samples)
+            if let sound = nap.take(samples) { await scribe.hear(sound) }
             if reader != nil { kept += samples } else { dropped += samples.count }
             // Short looks at the loudness, or a click of a key would count as much as a word.
             for start in stride(from: 0, to: samples.count, by: 320) {
@@ -101,6 +109,7 @@ public actor Listener: Listening {
                 loudest = max(loudest, level)
                 tell(turns.sound(level, lasting: Double(part.count) / Scribe.rate))
             }
+            if turns.isStill(for: Self.rest) { nap.begin() } else if !turns.isStill(for: 0.1), let missed = nap.end() { await scribe.hear(missed.sound, from: missed.from) }
             readOn()
             heard += samples.count
             if let loudness, heard > Int(Scribe.rate / 10) {
@@ -115,6 +124,8 @@ public actor Listener: Listening {
 
     /// Reads what has come since the last time, together with what was before it. One reading at a time.
     private func readOn() {
+        // It has been given up, and what was slow may have passed. But it still gets one reading at a time.
+        if reader == nil, reading == nil, let spare, turns.time > spare.until { use(spare.reader) }
         guard let reader, english != nil else { return }
         if let reading {
             // It takes less than a tenth of a second. Something is wrong with it, and nobody waits for that.
@@ -143,9 +154,9 @@ public actor Listener: Listening {
         }
     }
 
-    /// Dictation goes on alone.
+    /// Dictation goes on alone, for a while.
     private func giveUp() {
-        failures = max(1, failures)
+        spare = reader.map { ($0, turns.time + Self.chance) }
         dropped += kept.count
         (reader, kept) = (nil, [])
         turns.stopReading()
@@ -171,6 +182,29 @@ public actor Listener: Listening {
             turns.settle = nil
             scribe?.settle(until: time)
         }
+    }
+}
+
+/// Dictation costs most of what listening costs, and it costs as much in silence. So it rests while nobody speaks,
+/// and then gets the last second as well, because words begin softly.
+@available(macOS 26, *)
+struct Nap: Sendable {
+    private(set) var isOn = false
+    private var latest: [Int16] = [], total = 0
+
+    /// What dictation gets of the newest sound.
+    mutating func take(_ samples: [Int16]) -> [Int16]? {
+        total += samples.count
+        guard isOn else { return samples }
+        latest = (latest + samples).suffix(Int(Scribe.rate))
+        return nil
+    }
+    mutating func begin() { isOn = true }
+    /// What it has to be given now, and where that begins, in samples. Nil when it was awake.
+    mutating func end() -> (sound: [Int16], from: Int)? {
+        guard isOn else { return nil }
+        defer { (isOn, latest) = (false, []) }
+        return (latest, total - latest.count)
     }
 }
 

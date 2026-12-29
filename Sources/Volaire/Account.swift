@@ -96,7 +96,7 @@ struct Account: View {
                 UsageLink()
             }
             Section("What leaves this Mac") {
-                Text("While a request from the panel runs, ChatGPT receives pictures of everything on all your displays, the names of the front app and window, and your words. That includes messages, documents and anything else in view. Volaire leaves out its own windows. When nothing runs, no pictures are sent. Volaire does not save them.")
+                Text("While a request from the panel runs, ChatGPT receives pictures of everything on all your displays, the names of the front app and window, and your words. That includes messages, documents and anything else in view. Volaire leaves out its own windows. Volaire does not save the pictures. While the microphone is on, this Mac listens for what is meant for Volaire. Words that may be go to ChatGPT as text, and when they sound like a request, work starts at once and is taken back if they were not. In a call or while other sound is on, it first waits for the answer. The sound itself never leaves this Mac.")
                 Text("In Apps and Studio you review the exact text before every model request. Apps includes your goal, evidence, reviewed control labels, switch states and any completed steps you select. Row labels can contain text from the app. Studio includes your instruction, source text and slide fields. Those two never send pictures. Volaire does not record audio.")
                 Text("Offline mode drafts from your source on this Mac, runs fixed samples and makes direct field edits. Read visible text, Get selection and Inspector read only the apps you choose. Transfer can copy a passage into another app after your review. Send to writes to a new Keynote or TextEdit document only after you review the changes.")
                     .foregroundStyle(.secondary)
@@ -109,7 +109,7 @@ struct Account: View {
         .alert("ChatGPT plan connected", isPresented: $showWelcome) {
             Button("Continue") { didExplainPlanUsage = true }
         } message: {
-            Text("A request in the panel sends ChatGPT pictures of your whole screen until it is finished. Nothing is sent before you ask for something. Requests use your ChatGPT plan, so check its limits and credits in Manage usage.")
+            Text("A request in the panel sends ChatGPT pictures of your whole screen until it is finished. While the microphone is on, words that may be for Volaire are sent as text to find out, and with a picture if they sound like a request. Requests use your ChatGPT plan, so check its limits and credits in Manage usage.")
         }
         .disabled(studio.locked)
         .frame(maxWidth: 680, maxHeight: .infinity)
