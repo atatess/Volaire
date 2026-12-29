@@ -56,7 +56,19 @@ One Mac, few tasks, recorded computer voices. [What we measured, how, and what w
 
 ## Get it running
 
-You need a Mac with macOS 14 or later (**macOS 26 for voice**), a current Xcode and a ChatGPT plan.
+You need a Mac with Apple silicon, macOS 14 or later (**macOS 26 for voice**) and a ChatGPT plan.
+
+**[Download Volaire](https://github.com/atatess/Volaire/releases/latest/download/Volaire.dmg)**, drag it into Applications and open it from there. Signed and checked by Apple.
+
+1. Allow **Accessibility** and **Screen Recording**, and the **Microphone** if you want to talk to it.
+2. Choose **Continue with ChatGPT**. Requests count against your own plan. There is no API key, and Volaire never buys credits.
+3. Say what you want.
+
+<details>
+<summary><b>Build it yourself</b></summary>
+<br>
+
+With a current Xcode:
 
 ```sh
 git clone https://github.com/atatess/Volaire.git && cd Volaire
@@ -64,15 +76,7 @@ Scripts/build-app.sh --release
 open dist/Volaire.app
 ```
 
-1. Allow **Accessibility** and **Screen Recording**, and the **Microphone** if you want to talk to it.
-2. Choose **Continue with ChatGPT**. Requests count against your own plan. There is no API key, and Volaire never buys credits.
-3. Say what you want.
-
-<details>
-<summary><b>Keep the permissions after a rebuild</b></summary>
-<br>
-
-macOS ties the permissions and the saved sign-in to the signature. Sign every build with the same certificate:
+macOS ties the permissions and the saved sign-in to the signature, so a build of your own asks for them again. Sign every build with the same certificate to keep them:
 
 ```sh
 export VOLAIRE_SIGN_IDENTITY="<fingerprint of your Apple Development certificate>"

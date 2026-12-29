@@ -45,6 +45,8 @@ contents="$staging/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 
 cp "$bin_path/Volaire" "$contents/MacOS/Volaire"
+# The debug information names the folders of the Mac it was built on.
+if [[ "$configuration" == release ]]; then xcrun strip -S "$contents/MacOS/Volaire"; fi
 cp Resources/Info.plist "$contents/Info.plist"
 # What the guess about whom words are for has learned. See Scripts/hunch.
 cp Resources/Hunch.bin "$contents/Resources/Hunch.bin"
