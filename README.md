@@ -56,7 +56,7 @@ One Mac, few tasks, recorded computer voices. [What we measured, how, and what w
 
 ## Get it running
 
-You need a Mac with macOS 14 or later (**macOS 26 for voice**), a current Xcode and a ChatGPT plan, or an API key for [another provider](docs/model-access.md#another-provider).
+You need a Mac with macOS 14 or later (**macOS 26 for voice**), a current Xcode and a ChatGPT plan, or [Claude Code, Antigravity or opencode](docs/model-access.md#claude-code-antigravity-or-opencode) signed in to a subscription, or an API key for [another provider](docs/model-access.md#another-provider).
 
 ```sh
 git clone https://github.com/atatess/Volaire.git && cd Volaire

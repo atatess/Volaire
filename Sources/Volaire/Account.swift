@@ -40,6 +40,34 @@ struct UsageReview: View {
     }
 }
 
+/// A coding agent on this Mac, with the subscription it is signed in to.
+struct HarnessForm: View {
+    let studio: Studio
+    @AppStorage("harness") private var harness = Harness.claude
+    @AppStorage("harnessModel") private var model = ""
+    @State private var problem: String?
+
+    var body: some View {
+        Section("Claude Code, Antigravity or opencode") {
+            Text("Uses the subscription that program is signed in to on this Mac, within its limits and terms. Volaire runs the program with its own tools switched off and never reads its sign-in. While Volaire works, the company behind it receives pictures of your whole screen.")
+                .foregroundStyle(.secondary)
+            Picker("Program", selection: $harness) {
+                ForEach(Harness.allCases, id: \.self) { Text($0.isInstalled ? $0.title : "\($0.title) · not found").tag($0) }
+            }
+            TextField("Model", text: $model, prompt: Text(verbatim: harness == .claude ? "sonnet" : harness == .antigravity ? "gemini-4-neon-low" : "provider/model"))
+            if harness != .claude { Text("This program keeps its conversations on this Mac, with the pictures in them.").foregroundStyle(.secondary) }
+            if let problem { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            Button("Connect program") {
+                do {
+                    problem = nil
+                    studio.connect(to: try Provider(harness: harness, model: model))
+                } catch { problem = error.localizedDescription }
+            }
+            .disabled(model.isEmpty)
+        }
+    }
+}
+
 /// Any service with an OpenAI-compatible API, with the user's own key.
 struct ProviderForm: View {
     let studio: Studio
@@ -131,7 +159,10 @@ struct Account: View {
                         Text("Use this to switch accounts. Signing in again creates a new registration with separate usage settings. To revoke access, disconnect Volaire in ChatGPT.")
                     }
             }
-            if !studio.signedIn { ProviderForm(studio: studio) }
+            if !studio.signedIn {
+                HarnessForm(studio: studio)
+                ProviderForm(studio: studio)
+            }
             Section(studio.usesPlan ? "Plan usage and credits" : "Usage and cost") {
                 if studio.usesPlan {
                 Text("A request in the panel uses your plan for as long as it runs, up to 150 replies or 30 minutes before Volaire asks to go on. In Apps and Studio you review each request before sending. You can allow credit use, or confirm you’ve disabled it in ChatGPT. Volaire cannot see your balance, change your limits or buy credits. Check automatic top-ups in ChatGPT. ChatGPT needs no API key.")

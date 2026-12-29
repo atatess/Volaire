@@ -114,7 +114,7 @@ The check reads names in English, Turkish, German, Spanish, French, Italian, Por
 
 ## What leaves the Mac
 
-This describes ChatGPT. If you have connected [another provider](model-access.md#another-provider), the same pictures and words go there instead, under its rules for your data, and nothing goes to OpenAI. There is no web search then.
+This describes ChatGPT. If you have connected [another provider](model-access.md#another-provider) or [a program such as Claude Code](model-access.md#claude-code-antigravity-or-opencode), the same pictures and words go there instead, under its rules for your data, and nothing goes to OpenAI. There is no web search then.
 
 While a request runs, ChatGPT receives pictures of **everything on all your displays**, the name of the front app and window, and your words. That includes messages and documents that happen to be open. When the model reads a window, it also receives that window's text, **including the part you have not scrolled to**: up to about 30,000 characters of a document and 9,000 of anything else. That includes private browser windows, one-time codes, text a page hides from view and the path of an open file. Text once read can be sent again with your next requests until you leave Volaire alone for ten minutes.
 

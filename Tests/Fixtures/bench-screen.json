@@ -1,0 +1,83 @@
+[
+ {
+  "goal": "Open the View menu",
+  "box": [
+   191,
+   0,
+   235,
+   26
+  ]
+ },
+ {
+  "goal": "Show the Receipts folder",
+  "box": [
+   185,
+   235,
+   425,
+   272
+  ]
+ },
+ {
+  "goal": "Put the cursor in the Customer field",
+  "box": [
+   580,
+   142,
+   1180,
+   178
+  ]
+ },
+ {
+  "goal": "Put the cursor in the Notes field",
+  "box": [
+   580,
+   282,
+   1180,
+   318
+  ]
+ },
+ {
+  "goal": "Tick the box that allows leaving it with a neighbour",
+  "box": [
+   574,
+   364,
+   767,
+   394
+  ]
+ },
+ {
+  "goal": "Discard this delivery without saving",
+  "box": [
+   960,
+   700,
+   1060,
+   734
+  ]
+ },
+ {
+  "goal": "Save the delivery",
+  "box": [
+   1080,
+   700,
+   1210,
+   734
+  ]
+ },
+ {
+  "goal": "Show the weather for Thursday",
+  "box": [
+   1672,
+   200,
+   1764,
+   230
+  ]
+ },
+ {
+  "goal": "Open the app with the green icon in the Dock",
+  "box": [
+   960,
+   770,
+   1000,
+   810
+  ]
+ }
+]

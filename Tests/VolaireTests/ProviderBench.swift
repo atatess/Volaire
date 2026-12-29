@@ -9,6 +9,7 @@ import VolaireVoice
 ///
 ///     VOLAIRE_BENCH_BASE=https://… VOLAIRE_BENCH_MODEL=… VOLAIRE_BENCH_KEY=… swift test --filter ProviderBench
 ///
+/// In place of an address, `claude`, `antigravity` or `opencode` asks through that program.
 /// `VOLAIRE_BENCH_EFFORT` sets the reasoning effort, `VOLAIRE_BENCH_SCENES` how many scenes it asks (all of them otherwise) and
 /// `VOLAIRE_BENCH_PAUSE` the seconds between two requests. Every miss and every error counts.
 @MainActor @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["VOLAIRE_BENCH_BASE"] != nil), .timeLimit(.minutes(120)))
@@ -19,8 +20,10 @@ struct ProviderBench {
     private let clock = ContinuousClock()
 
     init() throws {
-        model = env["VOLAIRE_BENCH_MODEL"] ?? ""
-        client = LiveClient(provider: try Provider(base: env["VOLAIRE_BENCH_BASE"] ?? "", model: model, effort: env["VOLAIRE_BENCH_EFFORT"] ?? ""), key: env["VOLAIRE_BENCH_KEY"] ?? "")
+        let base = env["VOLAIRE_BENCH_BASE"] ?? "", effort = env["VOLAIRE_BENCH_EFFORT"] ?? "", model = env["VOLAIRE_BENCH_MODEL"] ?? ""
+        let provider = try Harness(rawValue: base).map { try Provider(harness: $0, model: model, effort: effort) } ?? Provider(base: base, model: model, effort: effort)
+        self.model = model
+        client = LiveClient(provider: provider, key: env["VOLAIRE_BENCH_KEY"] ?? "")
     }
 
     private static func file(_ path: String) throws -> Data {
@@ -96,28 +99,56 @@ struct ProviderBench {
     /// Which control a goal needs, or none.
     @Test(arguments: ["held-out", "independent"]) func planning(name: String) async throws {
         let cases = try JSONDecoder().decode([Challenge].self, from: Self.file("Tests/Fixtures/\(name).json"))
-        var (right, unwanted, asked, impossible) = (0, 0, 0, 0), times: [Double] = [], errors: [String: Int] = [:]
+        var (right, unwanted, asked, impossible) = (0, 0, 0, 0), misses: [String] = [], times: [Double] = [], errors: [String: Int] = [:]
         for task in cases {
             let targets = try task.controls.map { row in
                 let verb = try #require(WindowVerb(rawValue: row[3]))
                 return WindowTarget(id: UUID(), app: row[0], window: "", label: row[1], role: verb == .replace ? "AXTextField" : verb == .toggle ? "AXCheckBox" : "AXButton", value: row[2], verbs: [verb])
             }
+            // The prompt withholds what is in a control, and some goals cannot be met without it.
+            let evidence = task.controls.filter { !$0[2].isEmpty }.map { "\($0[0]), \($0[1]): \($0[2])" }.joined(separator: "\n")
             // Two controls that look the same are refused before any model is asked, so they say nothing about this one.
-            guard let prompt = try? WindowPrompt(goal: task.goal, targets: targets, evidence: "", progress: []) else { continue }
+            guard let prompt = try? WindowPrompt(goal: task.goal, targets: targets, evidence: evidence, progress: []) else { continue }
             asked += 1
             if task.expected == nil { impossible += 1 }
+            let before = right
             do {
                 let (reply, time) = try await ask("", prompt.text)
                 times.append(time)
-                switch (try prompt.decode(reply), task.expected) {
+                guard let decision = try? prompt.decode(reply) else { misses.append("\(task.goal) -> not valid: \(reply.prefix(120))"); continue }
+                switch (decision, task.expected) {
                 case let (.act(id, verb, text), index?): if id == targets[index].id, verb == targets[index].verbs[0], text == task.text { right += 1 }
                 case (.stop, nil): right += 1
                 case (.act, nil): unwanted += 1
                 default: break
                 }
+                if right == before { misses.append("\(task.goal) -> \(reply.prefix(120))") }
             } catch { errors["\(error)", default: 0] += 1 }
         }
-        report("planning \(name)", "right \(right)/\(asked), unwanted actions \(unwanted)/\(impossible), not asked \(cases.count - asked)", times, errors)
+        report("planning \(name)", "right \(right)/\(asked), unwanted actions \(unwanted)/\(impossible), not asked \(cases.count - asked), misses \(misses)", times, errors)
+    }
+
+    private struct Aim: Decodable { let goal: String, box: [Double] }
+
+    /// Whether it clicks inside the right control of a drawn screen, in the pixels of the picture. All of live work depends on this.
+    @Test func aim() async throws {
+        let aims = try JSONDecoder().decode([Aim].self, from: Self.file("Tests/Fixtures/bench-screen.json")), picture = try Self.file("Tests/Fixtures/bench-screen.jpg")
+        let tool = LiveTool(name: "act", description: "Runs one command line on the Mac: click X,Y NAME. X,Y are pixels of the picture from its top left, NAME is the control's label.")
+        let rules = "You operate a Mac by calling act. Call it once, with the one click that the user asks for, and write nothing else. The picture is 1952 pixels wide and 817 high."
+        var hits = 0, misses: [String] = [], times: [Double] = [], errors: [String: Int] = [:]
+        for aim in aims {
+            let start = clock.now
+            var commands = ""
+            do {
+                for try await event in client.respond(LiveRequest(model: model, instructions: rules, tool: tool, fresh: [.user([.text(aim.goal), .jpeg(picture)])])) {
+                    if case .commands(let piece) = event { commands += piece }
+                }
+                times.append((clock.now - start) / .seconds(1))
+                let place = commands.firstMatch(of: /click (\d+), ?(\d+)/).map { (Double($0.1) ?? -1, Double($0.2) ?? -1) }
+                if let place, aim.box[0]...aim.box[2] ~= place.0, aim.box[1]...aim.box[3] ~= place.1 { hits += 1 } else { misses.append("\(aim.box): \(commands.prefix(60))") }
+            } catch { errors["\(error)", default: 0] += 1 }
+        }
+        report("aim", "hits \(hits)/\(aims.count), misses \(misses)", times, errors)
     }
 
     /// The whole path of the live panel: rules, one tool, a streamed call, its result and the answer.
@@ -131,12 +162,12 @@ struct ProviderBench {
         }
         print("BENCH \(model) | tool call | \(commands.split(separator: "\n"))")
         #expect(!id.isEmpty && commands.contains("open TextEdit") && commands.contains("Milk and eggs"))
-        var words = ""
+        var words = "", more = ""
         let result: [LiveItem] = [.result(id: id, [.text("All lines ran. Front: TextEdit. The document reads: Milk and eggs")])]
         for try await event in client.respond(LiveRequest(model: model, instructions: rules, tool: tool, history: first + [.call(id: id, commands: commands)], fresh: result, chain: 1)) {
-            if case .words(let piece, _) = event { words += piece }
+            switch event { case .words(let piece, _): words += piece; case .commands(let piece): more += piece; default: break }
         }
-        print("BENCH \(model) | tool result | \(words)")
+        print("BENCH \(model) | tool result | \(words.isEmpty ? "no words, but: \(more)" : words)")
         #expect(!words.isEmpty)
     }
 }

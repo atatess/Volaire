@@ -167,6 +167,7 @@ public actor LiveClient {
     private var tiers = ["priority", "fast"]
     /// Not every service can count tokens while it streams, and some refuse to be asked.
     private var countsTokens = true
+    private let runner: HarnessRunner?
     /// What a provider wants back with its earlier calls, by call.
     private var extras: [String: Opaque] = [:]
 
@@ -187,6 +188,7 @@ public actor LiveClient {
         self.token = token
         self.settings = settings
         overHTTP = !settings.usesSocket || settings.provider != nil
+        runner = settings.provider.flatMap { provider in provider.harness.map { HarnessRunner($0, model: provider.model, effort: provider.effort) } }
         session = Self.session(settings.protocolClasses)
     }
 
@@ -214,6 +216,7 @@ public actor LiveClient {
     /// Ends every reply and connection for good.
     public func close() {
         closed = true
+        if let runner { Task { await runner.close() } }
         for id in lines.keys { drop(id, CancellationError()) }
         session.getAllTasks { for task in $0 { task.cancel() } }
     }
@@ -577,6 +580,7 @@ public actor LiveClient {
     private func ask(_ provider: Provider, _ request: LiveRequest, into sink: AsyncThrowingStream<LiveEvent, any Error>.Continuation) async throws {
         guard Provider.isKey(token), PlanClient.isModelName(request.model), !request.fresh.isEmpty else { throw PlanError.invalidArgument }
         guard !closed else { throw CancellationError() }
+        if let runner { return try await runner.ask(request, maxBytes: settings.maxReplyBytes, into: sink) }
         do { try await chatTurn(provider, request, into: sink) } catch PlanError.rejected(let rejection) where countsTokens && [400, 422].contains(rejection.status) {
             // Refused before it began, so nothing has been acted on. Without the one field that only counts, it may work.
             countsTokens = false
