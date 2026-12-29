@@ -89,10 +89,13 @@ enum Addressee {
 
     /// Whether Volaire is called by its name.
     static func isNamed(_ words: Words) -> Bool {
-        [words.text, words.other ?? ""].contains { text in
-            let words = plain(text)
-            return call(text) != nil || (words + zip(words, words.dropFirst()).map(+)).contains { $0 != "voltaire" && isClose($0) }
-        }
+        [words.text, words.other ?? ""].contains { call($0) != nil || place(in: $0.split(whereSeparator: \.isWhitespace)) != nil }
+    }
+
+    /// At which of these words the name stands last. Words that only pass for it at the beginning of a sentence do not count.
+    static func place(in words: [Substring]) -> Int? {
+        let all = words.enumerated().flatMap { word in plain(word.element).map { (text: $0, at: word.offset) } }
+        return all.indices.last { index in [all[index].text, all[index...].prefix(2).map(\.text).joined()].contains { $0 != "voltaire" && isClose($0) } }.map { all[$0].at }
     }
 
     private static func plain(_ text: some StringProtocol) -> [String] { text.lowercased().folding(options: .diacriticInsensitive, locale: nil).split { !$0.isLetter }.map(String.init) }
@@ -107,7 +110,8 @@ enum Addressee {
 
     /// At the beginning of a sentence, more words pass for the name: “Valet, open Spotify”, “Hey Valley” or just “The lair.”
     static func call(_ text: String, breaks: [Int]? = nil) -> Call? {
-        let words = text.split(whereSeparator: \.isWhitespace), plain = words.map { plain($0).joined() }
+        // It is there within the first four words, and someone can talk for minutes.
+        let words = text.split(whereSeparator: \.isWhitespace), plain = words.prefix(4).map { plain($0).joined() }
         let start = plain.prefix(2).prefix { ["hey", "hi", "ok", "okay", "yo", "so", "um", "uh", "evet", "tamam"].contains($0) }.count
         guard start < words.count else { return nil }
         /// It is said by itself: after a “hey”, or with a pause after it.

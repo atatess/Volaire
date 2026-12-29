@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/hero.svg" alt="Volaire. Say it. Watch your Mac do it." width="100%"></p>
 
 <p align="center">
-<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/badge/release-0.16-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Latest release"></a>
+<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/badge/release-0.16.1-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Latest release"></a>
 <img src="https://img.shields.io/badge/macOS-14%2B-8b5cf6?style=for-the-badge&labelColor=110e33&logo=apple&logoColor=white" alt="macOS 14 or later">
 <img src="https://img.shields.io/badge/Swift-6-8b5cf6?style=for-the-badge&labelColor=110e33&logo=swift&logoColor=white" alt="Swift 6">
 <img src="https://img.shields.io/badge/dependencies-0-8b5cf6?style=for-the-badge&labelColor=110e33" alt="No dependencies">
@@ -109,10 +109,11 @@ Volaire can read English speech with [Parakeet TDT 0.6B v2](https://huggingface.
 
 Found a way around any of this? [Tell us privately](SECURITY.md).
 
-## Five days, seven releases
+## Five days, eight releases
 
 | Version | What it learned |
 | --- | --- |
+| [**0.16.1**](https://github.com/atatess/Volaire/releases/tag/v0.16.1) · 29 Dec | Keeps talk with others out more strictly |
 | [**0.16**](https://github.com/atatess/Volaire/releases/tag/v0.16.0) · 29 Dec | Always listening, no wake word |
 | [**0.15.1**](https://github.com/atatess/Volaire/releases/tag/v0.15.1) · 28 Dec | Takes the link it meant after a near miss |
 | [**0.15**](https://github.com/atatess/Volaire/releases/tag/v0.15.0) · 28 Dec | Works while you talk, hears far better, gets its own pointer |

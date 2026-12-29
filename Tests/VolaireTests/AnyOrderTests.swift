@@ -28,14 +28,16 @@ import VolaireVoice
         var text: String { words.joined(separator: " ") }
         /// It was said while a task ran that the user wants, and that task still runs. Before it is known whether they want it, only that it ran.
         var isCorrection = false, follows = false
-        /// Somebody else was talked to a moment before.
-        var needsYes = false
+        /// It has come to its end.
+        var hasEnded = false
         /// This Mac took some of it for a request, or a call was on at some time.
         var isLikely = false, wasInCall = false
         /// Somebody said “stop” after it.
         var isDropped = false
         /// It came after the shortcut, or after a question from Volaire that is still open.
         var isInvited = false, isAnswer = false
+        /// The model had said yes to some of it before it came to its end.
+        var hadYes = false
         init(_ number: Int, _ isForVolaire: Bool, isNamed: Bool = false) { (self.number, self.isForVolaire, self.isNamed, words) = (number, isForVolaire, isNamed, (isNamed ? ["Volaire,"] : []) + ["s\(number)"]) }
     }
 
@@ -48,8 +50,12 @@ import VolaireVoice
         /// Volaire works, and because of which sentence, as long as that is not over.
         var works = false, isWanted = false, cause: Int?, begun = 0, stops = 0, ended: Set<String> = []
         var looks: [() -> Void] = [], answers: [() -> Void] = []
-        /// Volaire has asked something, and the shortcut was pressed for the next request.
-        var isAsking = false, isInvited = false
+        /// Volaire has asked something, and the shortcut was pressed for the next request. Whoever goes on speaking has pressed it for this one.
+        var isAsking = false, isInvited = false, isUsed = false, length = 0
+        /// One of its steps waits for a yes.
+        var waits = false
+        /// What the model or the session has got. Nothing else may be told later as something that was heard before.
+        var told: Set<String> = ["Stop"]
         /// How many sentences had begun to be passed on when the task began.
         var begunBefore = 0
 
@@ -64,13 +70,13 @@ import VolaireVoice
                 // What was said behind it has been said during its task, also when that only begins with this yes.
                 let known = sentences.last { $0.began <= voice.began }?.number ?? 0
                 for said in open where !said.follows && !said.isCorrection && said.number > known { said.isCorrection = true }
-                for said in open where said.follows { (said.follows, said.isCorrection, said.needsYes) = (false, true, said.needsYes || voice.isTalkedOver && !said.isLikely && !said.isNamed) }
+                for said in open where said.follows { (said.follows, said.isCorrection) = (false, true) }
             }
             voice.look = { [unowned self] words, sound, _, isWhole in
                 guard let said = sentence(words.text) else { return Task { .likely } }
                 let text = words.text, isCall = !sound.recording.isEmpty
                 // In a sentence that has work of its own, the session tells what was before it.
-                let state: Utterance.State = works && cause == nil ? .working : isAsking ? .asked : .idle
+                let state: Utterance.State = isAsking || waits ? .asked : works && cause == nil ? .working : .idle
                 let look = Doorkeeper.look(at: Utterance(words: text, state: state, sound: isCall ? .call : sound.isQuiet ? .quiet : .music), isWhole: isWhole) { _ in Self.likelihood(text, said.isForVolaire) }
                 let isLate = chance.happens(0.5)
                 return Task {
@@ -83,7 +89,9 @@ import VolaireVoice
                     return look
                 }
             }
-            voice.judge = { [unowned self] words, _, _ in
+            voice.judge = { [unowned self] words, _, before in
+                for line in before where !line.text.isEmpty && !told.contains(line.text) { faults.append("told of “\(line.text)”") }
+                told.insert(words.text)
                 guard let said = sentence(words.text) else { return Task { true } }
                 let text = words.text
                 log.append("asks \(text)")
@@ -114,15 +122,15 @@ import VolaireVoice
         private func mayGo(_ text: String, _ said: Said, isQuestion: Bool) -> Bool {
             if said.isDropped { return false }
             if said.hasYes || said.isInvited { return true }
-            // During a task that these words have not begun themselves, whenever it became clear that there was talk.
-            if !isQuestion, works, begun > begunBefore, voice.isTalkedOver, !said.isNamed { return false }
+            // During a task that these words have not begun themselves, once somebody has said something else before them. All of this takes less than a minute.
+            if !isQuestion, works, begun > begunBefore, !said.isNamed, sentences.contains(where: { $0.number < said.number && $0.hasEnded && !$0.isDropped && !ended.contains($0.text) }) { return false }
             if saidInCall[text] ?? false { return isQuestion && (said.isNamed || clearedInCall.contains(text)) }
-            return isQuestion ? said.isNamed || works && isWanted || cleared.contains(text) : !said.needsYes && (said.isNamed || works && isWanted || cleared.contains(text))
+            return isQuestion ? said.isNamed || works && isWanted || cleared.contains(text) : said.isNamed || works && isWanted || cleared.contains(text)
         }
 
         /// Whether nothing on this Mac may rule it out. An answer that never comes is nobody's fault.
         func hasToCome(_ said: Said, _ text: String) -> Bool {
-            !said.isDropped && (said.isInvited || said.isForVolaire && !said.unanswered.contains(text)) && (said.isInvited || said.isNamed || (said.isCorrection || said.isAnswer) && !said.wasInCall || Self.likelihood(text, true) >= Doorkeeper.unlikelyInCall)
+            !said.isDropped && (said.isInvited || said.isForVolaire && !said.unanswered.contains(text)) && (said.isInvited || said.isNamed || said.hadYes || (said.isCorrection || said.isAnswer) && !said.wasInCall || Self.likelihood(text, true) >= Doorkeeper.unlikelyInCall)
         }
 
         private func heard(_ event: Heard) {
@@ -132,7 +140,7 @@ import VolaireVoice
             case .words(let text): went(text)
             case .paused(let words): went(words.text)
             case .ended(let words):
-                went(words.text)
+                went(LiveSession.isStop(words, after: []) ? "Stop" : words.text)
                 if let said = sentence(words.text), !said.isForVolaire, !said.isInvited, !said.unanswered.contains(words.text) { faults.append("took “\(words.text)”") }
                 ended.insert(words.text)
                 (isWanted, cause) = (true, nil)
@@ -149,7 +157,9 @@ import VolaireVoice
                 for said in open { said.isDropped = true }
                 return finish(led: true)
             }
+            told.insert(text)
             if let said = sentence(text), !mayGo(text, said, isQuestion: false) { faults.append("passed on “\(text)”") }
+            if works, waits { wait(false) }
             guard !works else { return }
             (works, isWanted, cause) = (true, voice.isMeant, begun)
             stopAsking()
@@ -162,11 +172,24 @@ import VolaireVoice
             for said in open { said.isAnswer = false }
         }
 
+        /// It is about to send something, or that is decided.
+        func wait(_ on: Bool) {
+            waits = on
+            log.append(on ? "a step waits for a yes" : "the step is decided")
+            if on { voice.rest(after: 60) } else { voice.stay() }
+        }
+
+        func press() {
+            log.append("presses the shortcut")
+            (isInvited, isUsed, voice.addressed) = (true, false, Date() + 10)
+        }
+
         func finish(led: Bool, asking: Bool = false) {
             guard works else { return }
+            waits = false
             log.append(asking ? "asks the user" : led ? "work is done" : "work is taken back")
             (works, isWanted, cause, isAsking) = (false, false, nil, asking)
-            for said in open { (said.isCorrection, said.follows, said.needsYes) = (false, false, false) }
+            for said in open { (said.isCorrection, said.follows) = (false, false) }
             voice.workEnded(asking: asking, led: led)
         }
 
@@ -182,8 +205,17 @@ import VolaireVoice
             log.append("says \(event)".replacingOccurrences(of: "VolaireVoice.", with: ""))
             // At the end the same words come once more, and a call can have begun by then.
             if !text.isEmpty, saidInCall[text] == nil { saidInCall[text] = !sound.withLock { $0.recording.isEmpty } }
+            let count = text.split(separator: " ").count
+            switch event {
+            case .began: (isUsed, length) = (isInvited, 0)
+            case .words: if count > length { isUsed = isInvited }
             // The shortcut covers one request.
-            if case .ended = event { isInvited = false }
+            case .ended:
+                if isUsed { isInvited = false }
+                sentence(text)?.hasEnded = true
+            default: break
+            }
+            if count > 0 { length = count }
             voice.hear(event)
         }
 
@@ -215,20 +247,24 @@ import VolaireVoice
             }
             if chance.happens(0.04) { finish(led: true, asking: chance.happens(0.3)) }
             if chance.happens(0.03), !works { type() }
+            if works, chance.happens(0.08) { wait(!waits) }
         }
 
         func begin(_ said: Said) {
             sentences.append(said)
             (said.isCorrection, said.follows, said.wasInCall) = (works && isWanted, works && !isWanted, !sound.withLock { $0.recording.isEmpty })
             (said.isInvited, said.isAnswer) = (isInvited, isAsking)
-            said.needsYes = works && voice.isTalkedOver && !said.isNamed
             hear(.began)
         }
 
         /// It counts whatever else is going on, and nothing that was said before it does any more.
         func stop() {
             let before = stops, worked = works
-            for event in [Heard.began, .words("Stop"), .paused(Words("Stop")), .ended(Words("Stop"))] { hear(event) }
+            hear(.began)
+            // Sometimes only the last hearing brings it.
+            if chance.happens(0.3) { for event in [Heard.words("Stock"), .paused(Words("Stock")), .ended(Words("Stock", other: "Stop"))] { hear(event, "Stock") } } else {
+                for event in [Heard.words("Stop"), .paused(Words("Stop")), .ended(Words("Stop"))] { hear(event, "Stop") }
+            }
             if stops == before, worked || open.contains(where: { hasToCome($0, $0.text) }) { faults.append("a stop had to wait") }
         }
 
@@ -244,18 +280,19 @@ import VolaireVoice
         func talk() async -> (Said, String)? {
             if chance.happens(0.05) { startAnew() }
             if chance.happens(0.05) { stop() }
-            if chance.happens(0.05) {
-                log.append("presses the shortcut")
-                (isInvited, voice.addressed) = (true, Date() + 10)
-            }
+            if chance.happens(0.05) { press() }
             let said = Said(sentences.count, chance.happens(0.5), isNamed: chance.happens(0.1))
             begin(said)
             for step in 0..<Int.random(in: 2...8, using: &chance) {
                 await happen()
-                if chance.happens(0.01) {
+                let presses = chance.happens(0.03)
+                // What was said before the shortcut and has led to nothing goes away.
+                if chance.happens(0.01) || presses && voice.ignores {
                     startAnew()
+                    if presses { press() }
                     return nil
                 }
+                if presses { press() }
                 if said.words.count > 3, chance.happens(0.15) { said.words.removeLast() }
                 if chance.happens(0.85) { said.words.append("w\(step)\(Int.random(in: 0...9, using: &chance))") }
                 if chance.happens(0.2) { hear(.paused(Words(said.text)), said.text) } else { hear(.words(said.text), said.text) }
@@ -267,6 +304,12 @@ import VolaireVoice
             if said.words.count > 3, chance.happens(0.15) { said.words.removeLast() }
             if chance.happens(0.8) { hear(.paused(Words(said.text)), said.text) }
             await happen()
+            if chance.happens(0.03), !voice.ignores { press() }
+            if said.hasYes {
+                // Until it has got through to everybody.
+                await settle(40)
+                said.hadYes = true
+            }
             hear(.ended(Words(said.text)), said.text)
             return (said, said.text)
         }

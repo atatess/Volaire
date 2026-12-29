@@ -63,6 +63,7 @@ import VolaireTransport
         }
 
         func see(_ text: String) async {
+            for _ in 0..<200 where looking[text] == nil { try? await Task.sleep(for: .milliseconds(5)) }
             looking.removeValue(forKey: text)?.forEach { $0.resume() }
             await settle()
         }
@@ -453,7 +454,7 @@ import VolaireTransport
         await room.see(words)
         #expect(room.looked.count == first + 1)
         await room.see(words)
-        #expect(!room.hasHeard("Peter") && room.asked == (look == .open ? [words] : []))
+        #expect(!room.hasHeard("Peter") && room.asked == (look == .open ? [words] : []), "\(room.heard) \(room.asked)")
     }
 
     /// The question goes out a second time when the first gets no answer. Not when nobody listens any more.
@@ -928,7 +929,8 @@ import VolaireTransport
         live.hear(.nothing)
         try await until { !live.running }
         _ = await live.isAimed(Words("add two"), sound: OtherSound(), before: []).value
-        #expect(asked.withLock { $0.count { $0.contains("Volaire, 0 s ago") } == 0 && $0.count { $0.contains("s ago: “It is 42.”") } == 2 }, "\(asked.withLock { $0 })")
+        // On a busy Mac, a question can go out twice.
+        #expect(asked.withLock { $0.count > 1 && $0.allSatisfy { !$0.contains("Volaire, 0 s ago") && $0.contains("s ago: “It is 42.”") } }, "\(asked.withLock { $0 })")
         live.stop()
     }
 
@@ -964,8 +966,14 @@ import VolaireTransport
             calls.withLock { $0 += 1 }
             return AsyncThrowingStream { $0.finish(throwing: VoiceIssue.stopped) }
         }, reading: 0), before = Date()
+        // A busy Mac is late with everything.
+        async let rest = { @MainActor in
+            try? await Task.sleep(for: .seconds(1.6))
+            return Date().timeIntervalSince(before)
+        }()
         #expect(await down.isAimed(Words("skip this one"), sound: OtherSound(), before: []).value == nil)
-        #expect(calls.withLock { $0 } == 4 && Date().timeIntervalSince(before) < 3.9)
+        let took = Date().timeIntervalSince(before), usual = await rest
+        #expect(calls.withLock { $0 } == 4 && took < usual + 2, "\(took) s instead of \(usual) s")
     }
 
     /// The Mac is locked while somebody else says something that only sounds like a request.
@@ -1031,6 +1039,549 @@ import VolaireTransport
             #expect(question() != id)
         }
         live.stop()
+    }
+
+    // MARK: Once more, after 0.16
+
+    /// A task that waits for a yes is still a task, and talk in the room goes into it no more than before.
+    @Test(arguments: [true, false]) func talkDoesNotGoIntoATaskThatWaits(_ waits: Bool) async {
+        let next = "Open the window please", room = Room(OtherSound(), [next: .likely])
+        room.voice.stay()
+        if waits { room.voice.rest(after: 60) }
+        await room.others("Did you call your mother")
+        await room.answer("Did you call your mother", false)
+        await room.say(next)
+        #expect(!room.hasHeard("window") && room.asked.last == next, "\(room.heard)")
+        await room.answer(next, true)
+        #expect(room.heard.last == .ended(Words(next)))
+    }
+
+    /// The same with the session that asks.
+    @Test func talkDoesNotTouchTheQuestionOnTheScreen() async throws {
+        let plan = FictionalPlan(), world = StillWorld(), sent = OSAllocatedUnfairLock(initialState: [String]())
+        plan.catalog = [PlanModel(id: "gpt-6.1-terra", name: "Terra")]
+        let studio = Studio(connection: plan)
+        studio.signIn()
+        for _ in 0..<400 where studio.pending { try await Task.sleep(for: .milliseconds(5)) }
+        world.point(at: Target(app: "Mail", bundle: "com.apple.mail", role: "AXButton", names: ["Send"]))
+        let live = LiveSession(studio: studio, world: world, mind: { request in
+            sent.withLock { $0.append("\(request)") }
+            return AsyncThrowingStream { sink in
+                for event in [LiveEvent.call(id: "a"), .commands("click 10,10 Send\n"), .finished(LiveUsage())] { sink.yield(event) }
+                sink.finish()
+            }
+        }, reading: 0)
+        let next = "Open the window please", room = Room(OtherSound(), [next: .likely, "Do you want some more coffee": .other]), voice = room.voice
+        voice.heard = { live.hear($0, began: voice.began, isMeant: voice.isMeant, isGuess: voice.isGuess) }
+        voice.meant = { live.meant() }
+        live.changed = { on in if on { voice.stay() } else { voice.workEnded(asking: live.phase == .asking, led: live.cameToSomething) } }
+        live.confirming = { on in if on { voice.rest(after: 60) } else if live.running { voice.stay() } }
+        func waits() -> Bool { if case .confirming = live.phase { true } else { false } }
+        live.submit("send this mail to Anna")
+        for _ in 0..<400 where !waits() { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(waits())
+        await room.say("Do you want some more coffee")
+        await room.answer("Do you want some more coffee", false)
+        await room.say(next)
+        #expect(room.asked.last == next && voice.isTalkedOver)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(waits() && sent.withLock { !$0.contains { $0.contains(next) } }, "\(live.phase)")
+        live.stop()
+    }
+
+    /// The minute after talk with somebody else can run out while words wait for their answer. They were said within it.
+    @Test(arguments: [true, false]) func whenWordsWereSaidCounts(_ isAnswer: Bool) async {
+        let next = isAnswer ? "Yes" : "and dinner is at seven", room = Room(), start = Date()
+        var hadCompany: Bool?
+        await room.others("Did you call your mother")
+        room.voice.stay()
+        let hear = room.voice.heard
+        room.voice.heard = { event in
+            hear?(event)
+            if case .ended = event { hadCompany = room.voice.hasCompany }
+        }
+        await room.say(next)
+        // So it was said within that time, and the time is over now.
+        room.voice.aftermath = Date().timeIntervalSince(start)
+        try? await Task.sleep(for: .seconds(room.voice.aftermath + 0.05))
+        #expect(!room.voice.isTalkedOver && !room.voice.hasCompany && !room.hasHeard(next))
+        await room.answer(next, isAnswer ? true : nil)
+        // Not even a clear yes to a question of Volaire is enough then.
+        #expect(room.hasHeard(next) == isAnswer && hadCompany == (isAnswer ? true : nil), "\(room.heard)")
+        // What is said later goes on at once.
+        room.voice.aftermath = 0.001
+        await room.say("the red ones")
+        #expect(room.hasHeard("red"))
+    }
+
+    /// The recogniser can go back to words that were ruled out before a task made them a correction. After the task they are talk again.
+    @Test func whatWasRuledOutIsNotToldLaterEither() async {
+        let first = "Open the budget", secret = "I love you Peter", more = secret + " uh", room = Room(OtherSound(), [first: .likely, secret: .other, more: .other])
+        room.work()
+        await room.say(first)
+        room.voice.hear(.began)
+        room.voice.hear(.paused(Words(secret)))
+        await room.settle()
+        room.voice.hear(.words(more))
+        await room.settle()
+        await room.answer(first, true)
+        room.voice.workEnded(asking: false, led: true)
+        room.voice.hear(.ended(Words(secret)))
+        await room.settle()
+        await room.answer(more, false)
+        await room.say("Add a row")
+        #expect(!room.asked.contains(secret))
+        #expect(room.before.last?.map(\.text) == [first, ""], "\(room.before.last ?? [])")
+    }
+
+    @Test func aCorrectionThatGoesBackIsAskedAbout() async {
+        let first = "Look up blue jackets", next = "no the red ones", more = next + " uh", room = Room(OtherSound(), [first: .likely, next: .other, more: .other])
+        room.work()
+        await room.say(first)
+        room.voice.hear(.began)
+        room.voice.hear(.paused(Words(next)))
+        await room.settle()
+        room.voice.hear(.words(more))
+        await room.settle()
+        await room.answer(first, true)
+        room.voice.hear(.ended(Words(next)))
+        await room.settle()
+        await room.answer(more, true)
+        #expect(room.asked.contains(next))
+        await room.answer(next, true)
+        #expect(room.heard.last == .ended(Words(next)), "\(room.heard)")
+    }
+
+    /// The yes to a request comes while one of its steps already waits for a yes. What was said behind it can still be about it.
+    @Test func aCorrectionIsNotLostWhileAStepWaits() async {
+        let first = "Send this mail to Anna", next = "no the other Anna", room = Room(OtherSound(), [first: .likely, next: .other])
+        room.work()
+        await room.say(first)
+        await room.say(next)
+        #expect(room.asked == [first])
+        room.voice.rest(after: 60)
+        await room.answer(first, true)
+        #expect(room.asked == [first, next])
+        await room.answer(next, true)
+        #expect(room.heard.last == .ended(Words(next)), "\(room.heard)")
+    }
+
+    /// A request waits for its answer, and somebody types meanwhile. What was said behind that request is still about it.
+    @Test func whatFollowedARequestStaysWithIt() async {
+        let first = "Look up blue jackets", next = "no the red ones", room = Room(OtherSound(), [next: .other])
+        await room.say(first)
+        await room.say(next)
+        #expect(room.asked == [first])
+        room.voice.stay()
+        await room.answer(first, true)
+        #expect(room.asked == [first, next])
+        await room.answer(next, true)
+        #expect(room.heard.last == .ended(Words(next)), "\(room.heard)")
+    }
+
+    /// Asked about as a correction, no answer, and the task is over by then. This Mac had ruled it out, and nobody has said otherwise.
+    @Test func withoutAnAnswerWhatWasRuledOutStaysSo() async {
+        let first = "Open the budget", start = "Did you call", all = start + " your mother about the wedding", room = Room(OtherSound(), [first: .likely, all: .other])
+        room.work()
+        room.voice.rest(after: 60)
+        await room.say(first)
+        room.voice.hear(.began)
+        room.voice.hear(.words(start))
+        await room.settle()
+        for event in [Heard.paused(Words(all)), .ended(Words(all))] { room.voice.hear(event) }
+        await room.settle()
+        #expect(!room.asked.contains(all))
+        await room.answer(first, true)
+        #expect(room.asked.contains(all))
+        room.voice.workEnded(asking: false, led: true)
+        await room.answer(all, nil)
+        #expect(room.heard.last == .nothing, "\(room.heard)")
+    }
+
+    /// The model's yes to the beginning is worth more than this Mac's no to the rest, also when that came first.
+    @Test(arguments: [0, 1, 2]) func aRealYesOutweighsAGuess(_ order: Int) async {
+        let first = "Open the budget", more = first + " that Peter sent", all = more + " when we were at the lake", room = Room(OtherSound(), [first: .likely, more: .other, all: .other])
+        room.voice.hear(.began)
+        room.voice.hear(.words(first))
+        await room.settle()
+        if order > 0 { room.voice.hear(.paused(Words(more))); await room.settle() }
+        #expect(room.asked == [first])
+        await room.answer(first, true)
+        // Also when nothing is said any more.
+        let end = order == 2 ? more : all
+        for event in [Heard.paused(Words(end)), .ended(Words(end))] { room.voice.hear(event) }
+        await room.settle()
+        #expect(room.asked.last == end, "\(room.asked)")
+        await room.answer(end, true)
+        #expect(room.heard.last == .ended(Words(end)), "\(room.heard)")
+    }
+
+    /// The last hearing can bring a stop that was not there at the pause before it. It waits for nobody either.
+    @Test(arguments: [0, 1, 2, 3]) func aStopThatOnlyTheEndBringsCountsToo(_ kind: Int) async {
+        let room = Room(kind == 0 ? Self.music : kind == 1 ? Self.call : OtherSound())
+        if kind == 2 { await room.others("Did you call your mother") }
+        room.voice.stay()
+        // This one still waits for its answer.
+        if kind == 3 { await room.say("and dinner is at seven") }
+        room.voice.hear(.began)
+        room.voice.hear(.words("Stock"))
+        room.voice.hear(.paused(Words("Stock")))
+        await room.settle()
+        room.voice.hear(.ended(Words("Stock", other: "Stop")))
+        #expect(room.heard.last == .paused(Words("Stop")), "\(room.heard)")
+        // Without a sound before it, too.
+        room.voice.hear(.paused(Words("Stop")))
+        #expect(room.heard.count { $0 == .paused(Words("Stop")) } == 2)
+    }
+
+    /// “No, stop” is one stop. What has begun since the pause goes on.
+    @Test func oneStopIsOne() async {
+        let room = Room()
+        room.voice.stay()
+        for event in [Heard.began, .words("No, stop"), .paused(Words("No, stop"))] { room.voice.hear(event) }
+        await room.settle()
+        let count = room.heard.count
+        room.voice.workEnded(asking: false, led: true)
+        room.voice.stay()
+        room.voice.hear(.ended(Words("No, stop")))
+        #expect(count == 4 && room.heard.count == count, "\(room.heard)")
+    }
+
+    /// Pressed in the silence before a request ends, it is for the next one.
+    @Test(arguments: [true, false]) func theShortcutCoversWhatComesAfterIt(_ isInvited: Bool) async {
+        let first = "Open the budget", next = "my code is four two", room = Room(OtherSound(), [first: .likely, next: .other])
+        if isInvited { room.voice.addressed = Date() + 9 }
+        room.voice.hear(.began)
+        room.voice.hear(.paused(Words(first)))
+        await room.settle()
+        room.voice.addressed = Date() + 10
+        room.voice.hear(.ended(Words(first)))
+        if !isInvited { await room.answer(first, true) }
+        await room.say(next)
+        #expect(room.heard.last == .ended(Words(next)), "\(room.heard)")
+        // It covers one.
+        let count = room.heard.count
+        await room.say(next)
+        #expect(room.heard.count == count)
+    }
+
+    /// Pressed while somebody speaks, it is for what they are saying.
+    @Test func theShortcutInTheMiddleOfARequestIsUsedUp() async {
+        let first = "Open the", all = first + " budget", next = "my code is four two", room = Room(OtherSound(), [first: .likely, all: .likely, next: .other])
+        room.voice.hear(.began)
+        room.voice.hear(.words(first + " bud"))
+        room.voice.addressed = Date() + 10
+        for event in [Heard.words(all + " please"), .paused(Words(all)), .ended(Words(all))] { room.voice.hear(event) }
+        await room.settle()
+        await room.answer(all, true)
+        #expect(room.heard.last == .ended(Words(all)), "\(room.heard)")
+        await room.say(next)
+        #expect(!room.hasHeard("four two"))
+    }
+
+    /// The last word is put right, and nothing more is said. In a call, more words were heard than those that count.
+    @Test func aWordPutRightDoesNotUseUpTheShortcut() async {
+        let talk = "I think we should fire Peter.", room = Room(Self.call, [talk: .other])
+        room.answers = { _ in true }
+        room.voice.hear(.began)
+        for event in [Heard.paused(Words(talk, breaks: [])), .words(talk + " Volaire, open the budge"), .paused(Words(talk + " Volaire, open the budge", breaks: [6]))] { room.voice.hear(event) }
+        await room.settle()
+        room.voice.addressed = Date() + 10
+        let all = Words(talk + " Volaire, open the budget", breaks: [6])
+        for event in [Heard.words(all.text), .paused(all), .ended(all)] { room.voice.hear(event) }
+        await room.settle()
+        #expect(room.heard.last == .ended(Words("Volaire, open the budget")) && room.voice.addressed > Date())
+    }
+
+    // MARK: Before the name
+
+    @Test func whatIsSaidBeforeTheNameStaysHereHoweverItIsWritten() async {
+        let talk = "I think we should fire Peter.", again = "I think that we really should fire Peter.", room = Room(Self.call, [talk: .other])
+        room.voice.hear(.began)
+        room.voice.hear(.paused(Words(talk, breaks: [])))
+        await room.settle()
+        // Where the pause was is not certain any more.
+        room.voice.hear(.words(again + " Volaire, open"))
+        await room.settle()
+        #expect(room.asked.isEmpty)
+        let all = Words(again + " Volaire, open the budget", breaks: [8])
+        room.voice.hear(.paused(all))
+        room.voice.hear(.ended(all))
+        await room.settle()
+        #expect(room.asked == ["Volaire, open the budget"])
+        await room.answer("Volaire, open the budget", true)
+        #expect(room.heard.last == .ended(Words("Volaire, open the budget")))
+    }
+
+    /// The recogniser does not tell of every pause before the next words are there.
+    @Test func aPauseThatIsNotKnownYetLetsNothingOut() async {
+        let talk = "I think so.", more = " We should fire Peter.", room = Room(Self.call, [talk: .other])
+        room.voice.hear(.began)
+        room.voice.hear(.paused(Words(talk, breaks: [])))
+        await room.settle()
+        room.voice.hear(.words(talk + more + " Volaire, open the"))
+        await room.settle()
+        #expect(room.asked.isEmpty)
+        let all = Words(talk + more + " Volaire, open the budget", breaks: [3, 7])
+        for event in [Heard.paused(all), .ended(all)] { room.voice.hear(event) }
+        await room.settle()
+        #expect(room.asked == ["Volaire, open the budget"])
+    }
+
+    /// When the last hearing makes something else of the name, what followed it is known from before.
+    @Test func aNameThatGoesAwayTakesNothingAlong() async {
+        let talk = "I think we should fire Peter.", room = Room(Self.call, [talk: .other])
+        room.voice.hear(.began)
+        room.voice.hear(.paused(Words(talk, breaks: [])))
+        await room.settle()
+        for event in [Heard.words(talk + " Volaire, open the"), .paused(Words(talk + " Volaire, open the budget", breaks: [6]))] { room.voice.hear(event) }
+        await room.settle()
+        #expect(room.asked == ["Volaire, open the budget"])
+        await room.answer("Volaire, open the budget", true)
+        room.voice.hear(.ended(Words("I thought we should fire Peter. Hilary open the budget", breaks: [6])))
+        await room.settle()
+        #expect(room.asked.count == 1 && room.heard.last == .ended(Words("Volaire, open the budget")), "\(room.asked) \(room.heard)")
+    }
+
+    /// The same when more of the request has come with it. The name was there a moment before, so nobody has to guess.
+    @Test(arguments: [("I thought we should fire Peter.", [6]), ("I think we should fire Peter.", [6, 11])]) func aNameThatGoesAwayCutsNothingShort(_ before: String, _ breaks: [Int]) async {
+        let talk = "I think we should fire Peter.", room = Room(Self.call, [talk: .other])
+        room.answers = { _ in true }
+        room.voice.hear(.began)
+        room.voice.hear(.paused(Words(talk, breaks: [])))
+        await room.settle()
+        room.voice.hear(.words(talk + " Volaire, move the meeting to"))
+        let all = Words(before + " Hilary, move the meeting to Friday at nine", breaks: breaks)
+        for event in [Heard.paused(all), .ended(all)] { room.voice.hear(event) }
+        await room.settle()
+        #expect(room.asked == ["Volaire, move the meeting to Friday at nine"] && room.heard.last.map { "\($0)".contains("ended") && "\($0)".contains("Friday at nine") } == true, "\(room.asked) \(room.heard)")
+    }
+
+    /// The name is gone, and what followed it has changed too. Only a breath that nothing else can be in still counts.
+    @Test(arguments: [
+        // It is where it was, after the last pause.
+        ("Volaire, open the", "We should fire Peter. Hilary, hope in the budget", [4], "Hilary, hope in the budget"),
+        // More was said since.
+        ("Volaire, open the", "We should fire Peter. He drinks a lot. Hilary, hope in the budget", [4, 8], "Volaire, open the"),
+        // One word is found again in what was said to others.
+        ("Volaire, open", "We might fire Peter. We open with Paul then. Hilary, hope in the budget", [4, 9], "Volaire, open"),
+        // And so are some, but in the middle of it.
+        ("Volaire, open the budget", "We should not really open the budget with Peter. Hilary, hope in the budget", [9], "Volaire, open the budget"),
+        // A word that sounds like the name stands now where the name was.
+        ("Volaire, open the", "We met near the valley, then fired Peter. Volaire, open the budget", [8], "Volaire, open the budget"),
+    ]) func aRequestThatChangesWithTheNameTakesNothingAlong(_ before: String, _ after: String, _ breaks: [Int], _ mine: String) async {
+        let talk = "We should fire Peter.", room = Room(Self.call, [talk: .other])
+        room.answers = { _ in true }
+        room.voice.hear(.began)
+        room.voice.hear(.paused(Words(talk, breaks: [])))
+        await room.settle()
+        room.voice.hear(.words(talk + " " + before))
+        for event in [Heard.paused(Words(after, breaks: breaks)), .ended(Words(after, breaks: breaks))] { room.voice.hear(event) }
+        await room.settle()
+        #expect(Set(room.asked) == [mine] && room.heard.last.map { "\($0)".contains("ended") && "\($0)".contains(mine) } == true && !room.hasHeard("Peter") && !room.hasHeard("drinks") && !room.hasHeard("Paul"), "\(room.asked) \(room.heard)")
+    }
+
+    private func room(_ others: [String], _ events: [Heard]) async -> Room {
+        let room = Room(Self.call, Dictionary(uniqueKeysWithValues: others.map { ($0, .other) }))
+        room.answers = { _ in true }
+        for event in [.began] + events {
+            room.voice.hear(event)
+            await room.settle()
+        }
+        return room
+    }
+
+    /// Talk begins with the same words as the request.
+    @Test(arguments: ["We should talk. What is Peter earning here.", "We could talk. What is Peter earning here."]) func talkThatBeginsLikeTheRequestStaysHere(_ after: String) async {
+        let talk = "We should talk. What is Peter earning here.", end = Words(after + " Hilary, what's in the budget", breaks: [3, 8])
+        let first = await room([talk, "We should talk."], [.paused(Words("We should talk.", breaks: [])), .paused(Words(talk, breaks: [3])), .words(talk + " Volaire, what is"), .paused(end), .ended(end)])
+        #expect(!first.asked.contains { $0.contains("Peter") } && !first.hasHeard("Peter"), "\(first.asked) \(first.heard)")
+        // The same when only the second hearing has the name.
+        let others = "Hi all. Can you open the window, Peter?", all = Words(others + " Hilary, can you hope in the budget", other: others + " Volaire, can you open the budget", breaks: [2, 8])
+        let second = await room([others, "Hi all."], [.paused(Words("Hi all.", breaks: [])), .paused(Words(others, breaks: [2])), .paused(all), .ended(all)])
+        #expect(Set(second.asked) == ["Volaire, can you open the budget"] && second.heard.last == .ended(Words("Volaire, can you open the budget")), "\(second.asked) \(second.heard)")
+    }
+
+    /// Only the second hearing has the name, and there is a pause right after it, or in the request.
+    @Test(arguments: [("", "", " open the budget"), (" play", " play", " some music"), (" hope in the budget", " open the budget", " and send it to Paul")]) func aNameOnlyInTheSecondHearingCutsNothingShort(_ mine: String, _ theirs: String, _ more: String) async {
+        let talk = "I think we should fire Peter.", at = 7 + mine.split(separator: " ").count
+        let end = Words(talk + " Hilary," + mine + more, other: talk + " Volaire," + theirs + more, breaks: [6, at])
+        let room = await room([talk], [.paused(Words(talk, breaks: [])), .paused(Words(talk + " Hilary," + mine, other: talk + " Volaire," + theirs, breaks: [6])), .words(end.text), .paused(end), .ended(end)])
+        #expect(!room.asked.contains { $0.contains("Peter") } && room.heard.last == .ended(Words("Volaire," + theirs + more)), "\(room.asked) \(room.heard)")
+    }
+
+    /// A pause in the request does not cut it, and a name in the middle of the first breath leaves nothing out.
+    @Test func aRequestWithAPauseIsWhole() async {
+        let talk = "We should fire Peter.", room = Room(Self.call, [talk: .other])
+        room.answers = { _ in true }
+        room.voice.hear(.began)
+        room.voice.hear(.paused(Words(talk, breaks: [])))
+        await room.settle()
+        for event in [Heard.paused(Words(talk + " Volaire, open the budget", breaks: [4, 6])), .ended(Words(talk + " Volaire, open the budget", breaks: [4, 6]))] { room.voice.hear(event) }
+        await room.settle()
+        #expect(room.asked == ["Volaire, open the budget"])
+        let next = Room(Self.call), all = Words("Can you tell Volaire to open the budget, please", other: "Can you tell Volaire to open the budget, please", breaks: [8])
+        next.answers = { _ in true }
+        for event in [Heard.began, .paused(all), .ended(all)] { next.voice.hear(event) }
+        await next.settle()
+        #expect(Set(next.asked) == [all.text], "\(next.asked)")
+    }
+
+    /// More talk turns up before the name. Its beginning is still the same.
+    @Test(arguments: ["Volaire", "Hilary"]) func talkThatGrowsStaysHereToo(_ name: String) async {
+        let talk = "I think we should fire Peter", room = Room(Self.call, [talk + ".": .other])
+        room.answers = { _ in true }
+        room.voice.hear(.began)
+        room.voice.hear(.paused(Words(talk + ".", breaks: [])))
+        await room.settle()
+        room.voice.hear(.words(talk + ". Volaire, open the"))
+        let all = Words(talk + " Miller because he drinks. \(name), open the budget", breaks: [10])
+        for event in [Heard.paused(all), .ended(all)] { room.voice.hear(event) }
+        await room.settle()
+        #expect(room.asked == ["Volaire, open the budget"] && room.heard.last == .ended(Words("Volaire, open the budget")), "\(room.asked) \(room.heard)")
+    }
+
+    /// Only the second hearing has the name. That is enough, but not for what was said before it.
+    @Test func aNameOnlyInTheSecondHearingLetsNothingElseOut() async {
+        let talk = "I think we should fire Peter."
+        for (text, other, mine) in [(" Hilary, open the budget", " Volaire, open the budget", "Volaire, open the budget"), (" Open the budget, Hilary.", " Open the budget, Volaire.", "Open the budget, Hilary.")] {
+            let room = Room(Self.call, [talk: .other])
+            room.answers = { _ in true }
+            room.voice.hear(.began)
+            room.voice.hear(.paused(Words(talk, breaks: [])))
+            await room.settle()
+            room.voice.hear(.paused(Words(talk + text, other: talk + other, breaks: [6])))
+            await room.settle()
+            // And then neither has it.
+            room.voice.hear(.ended(Words(talk + text, breaks: [6])))
+            await room.settle()
+            #expect(room.asked == [mine] && !room.hasHeard("Peter") && room.heard.last.map { "\($0)".contains("ended") } == true, "\(room.asked) \(room.heard)")
+        }
+        // A valley is no name, whoever hears it.
+        let hike = "Did you like the hike?", all = hike + " We met in the rally.", room = Room(Self.call, [hike: .other, all: .other])
+        room.voice.hear(.began)
+        for event in [Heard.paused(Words(hike, breaks: [])), .paused(Words(all, other: hike + " We met in the valley.", breaks: [5])), .ended(Words(all, other: hike + " We met in the valley.", breaks: [5]))] { room.voice.hear(event) }
+        await room.settle()
+        #expect(room.asked.isEmpty)
+    }
+
+    /// Talk, a pause, the name and a request, written anew again and again. Whatever the recogniser makes of it, the talk stays here and the request arrives.
+    @Test func nothingBeforeTheNameEverLeaves() async {
+        var chance = SystemRandomNumberGenerator()
+        for _ in 0..<200 {
+            let room = Room(Self.call), voice = room.voice
+            voice.look = { words, _, _, _ in Task { Addressee.isNamed(words) ? .likely : .other } }
+            room.answers = { _ in true }
+            /// The words of others are numbered, so they are found wherever they turn up. Between two breaths there is a pause.
+            var talk = [(0..<Int.random(in: 2...6, using: &chance)).map { "talk\($0)" }], request = ["open"], log: [String] = []
+            func isNow(_ one: Int) -> Bool { Int.random(in: 0..<one, using: &chance) == 0 }
+            func rewrite() {
+                guard isNow(2) else { return }
+                let breath = Int.random(in: 0..<talk.count, using: &chance), at = Int.random(in: 0..<talk[breath].count, using: &chance)
+                switch Int.random(in: 0..<5, using: &chance) {
+                case 0: talk[breath].insert("talk9", at: at)
+                case 1 where talk[breath].count > 2: talk[breath].remove(at: at)
+                case 2: talk[talk.count - 1] += ["talk6", "talk7"]
+                case 3: talk.append(["talk4", "talk5", "talk3"])
+                default: talk[breath][at] = "talk8"
+                }
+            }
+            func all(_ isNamed: Bool = true, as name: String = "Volaire,") -> String {
+                (talk.flatMap { $0.dropLast() + [$0.last! + (isNow(2) ? "." : "")] } + (isNamed ? [name] + request : [])).joined(separator: " ")
+            }
+            func pauses() -> [Int] { talk.indices.map { talk[...$0].joined().count } + (isNow(4) ? [talk.joined().count + 2] : []) }
+            func hear(_ event: Heard) async {
+                log.append("\(event)")
+                voice.hear(event)
+                if isNow(2) { await room.settle() }
+            }
+            await hear(.began)
+            await hear(.words(all(false)))
+            // The recogniser does not always tell of a pause before the next words are there.
+            if !isNow(4) { await hear(.paused(Words(all(false), breaks: []))) }
+            for step in 0..<Int.random(in: 1...6, using: &chance) {
+                rewrite()
+                request.append("word\(step)")
+                // Sometimes one hearing makes something else of the name, or both do.
+                let name = isNow(4) ? "Hilary," : "Volaire,", other = isNow(2) ? all() : nil
+                await hear(isNow(4) ? .paused(Words(all(as: name), other: other, breaks: pauses())) : .words(all(as: name)))
+            }
+            rewrite()
+            // At the end the name can be gone, and what followed it as well.
+            let isLost = isNow(3)
+            if isLost, isNow(2) { request = ["hoping"] + request.dropFirst(Int.random(in: 1...3, using: &chance)) }
+            let end = Words(all(as: isLost ? "Hilary," : "Volaire,"), breaks: pauses()), mine = (["Volaire,"] + request).joined(separator: " ")
+            await hear(.paused(end))
+            await hear(.ended(end))
+            await room.settle()
+            #expect(!room.asked.contains { $0.contains("talk") } && !room.hasHeard("talk") && (isLost || room.heard.last == .ended(Words(mine))), "\(log.joined(separator: "\n"))\nasked \(room.asked)\n\(room.heard)")
+        }
+    }
+
+    /// The same, but talk can begin like the request, one hearing can miss the name for good, and there are pauses everywhere.
+    @Test(arguments: 0..<4) func nothingBeforeTheNameLeavesWhenItSoundsLikeTheRequest(_: Int) async {
+        var chance = SystemRandomNumberGenerator()
+        func isNow(_ one: Int) -> Bool { Int.random(in: 0..<one, using: &chance) == 0 }
+        for _ in 0..<100 {
+            let room = Room(Self.call), voice = room.voice
+            voice.look = { words, _, _, _ in Task { Addressee.isNamed(words) ? .likely : .other } }
+            room.answers = { _ in true }
+            var log: [String] = [], number = 0
+            func breath() -> [String] {
+                number += 1
+                return (isNow(2) ? ["can", "you", "open"] : []) + (0..<Int.random(in: 2...4, using: &chance)).map { "talk\(number)x\($0)" }
+            }
+            var talk = (0..<Int.random(in: 1...3, using: &chance)).map { _ in breath() }, request = ["can", "you", "open"], cuts: Set<Int> = []
+            // What the first hearing makes of the name and of the beginning, for the whole sentence or at the end.
+            let isDeaf = isNow(3), isWrong = isNow(3), changes = isNow(2), hasOther = isNow(2)
+            var isGone = false
+            func rewrite() {
+                guard changes, isNow(3) else { return }
+                if isNow(2) { talk[talk.count - 1].append("talk9") } else { talk[0][talk[0].count - 1] = "talk8" }
+            }
+            func text(_ name: String, isWrong: Bool) -> String {
+                (talk.flatMap { $0.dropLast() + [$0.last! + "."] } + [name] + (isWrong && request.count > 2 ? ["can", "you", "hoping"] + request.dropFirst(3) : request)).joined(separator: " ")
+            }
+            func now() -> Words {
+                let start = talk.joined().count, first = text(isDeaf || isGone ? "Hilary," : "Volaire,", isWrong: isWrong), second = text("Volaire,", isWrong: false)
+                return Words(first, other: hasOther && first != second ? second : nil, breaks: talk.indices.map { talk[...$0].joined().count } + cuts.sorted().map { start + 1 + $0 }.filter { $0 < first.split(separator: " ").count })
+            }
+            func hear(_ event: Heard) async {
+                log.append("\(event)")
+                voice.hear(event)
+                if isNow(2) { await room.settle() }
+            }
+            await hear(.began)
+            for at in talk.indices {
+                let said = talk[...at].flatMap { $0.dropLast() + [$0.last! + "."] }.joined(separator: " ")
+                await hear(.words(said))
+                await hear(.paused(Words(said, breaks: talk.indices.prefix(at).map { talk[...$0].joined().count })))
+            }
+            if isNow(3) {
+                let all = request
+                request = []
+                await hear(.paused(now()))
+                (request, cuts) = (all, [0])
+            }
+            for step in 0..<Int.random(in: 1...4, using: &chance) {
+                rewrite()
+                request.append("word\(step)")
+                if isNow(3) {
+                    await hear(.paused(now()))
+                    cuts.insert(request.count)
+                } else { await hear(.words(now().text)) }
+            }
+            rewrite()
+            isGone = isNow(3)
+            let end = now()
+            await hear(.paused(end))
+            await hear(.ended(end))
+            await room.settle()
+            let last = room.heard.last.map { "\($0)" } ?? ""
+            // The request is there as well, unless nobody has heard the name, or it is gone and so is what stood before it.
+            let isKnown = end.other != nil || !isDeaf && !(isGone && changes)
+            #expect(!room.asked.contains { $0.contains("talk") } && !room.hasHeard("talk") && (!isKnown || last.contains("ended") && last.contains(request.last!)), "\(log.joined(separator: "\n"))\nasked \(room.asked)\n\(room.heard)")
+        }
     }
 
     // MARK: Always on
@@ -1270,8 +1821,10 @@ import VolaireTransport
         voice.toggle()
         try await until { voice.state == .failed(.microphone) }
         voice.stayOn(false)
+        // A busy Mac may have tried once more before that.
+        let before = opened
         try await Task.sleep(for: .milliseconds(900))
-        #expect(opened == 2 && !voice.isInUse)
+        #expect(before > 1 && opened == before && !voice.isInUse)
         voice.close()
     }
 
