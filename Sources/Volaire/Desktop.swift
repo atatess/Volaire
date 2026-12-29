@@ -55,6 +55,8 @@ final class Desktop: NSObject, NSWindowDelegate {
     /// Hides the pill soon, because nobody needs it now.
     @ObservationIgnored private var tucking: Task<Void, Never>?
     @ObservationIgnored private var workspace: NSWindow?
+    /// The first launch. Until it is through there is no panel, and nothing listens.
+    @ObservationIgnored private var welcome: (steps: Welcome, window: NSWindow?)?
 
     init(studio: Studio = Studio(), keys: HotKeys = HotKeys(), voice: Voice = Voice(), mind: Mind? = nil, diary: Diary? = nil) {
         self.studio = studio
@@ -121,7 +123,14 @@ final class Desktop: NSObject, NSWindowDelegate {
     }
 
     /// Listens only while Volaire could do something, and while the panel shows that it listens.
-    func attend() { voice.away(!usesLive || workspaceOpen || !absences.isEmpty) }
+    func attend() { voice.away(!usesLive || workspaceOpen || welcome != nil || !absences.isEmpty) }
+
+    /// The microphone button. The sign-in may have come back only a moment ago, and the microphone with it.
+    func toggleVoice() {
+        let on = !voice.isOpen
+        attend()
+        voice.turn(on: on)
+    }
 
     /// Nobody can tell yet whether words are for Volaire that only sound like it.
     func mayTakeKeys(_ sure: Bool) -> Bool { !voice.isGuess && (sure || !voice.hasCompany) }
@@ -177,8 +186,10 @@ final class Desktop: NSObject, NSWindowDelegate {
 #if TRIAL
         if !Trial.isQuiet { summon(listening: false) }
 #else
-        summon(listening: false)
-        voice.resume()
+        if !greet() {
+            summon(listening: false)
+            voice.resume()
+        }
 #endif
         voice.warm()
         Task.detached { Doorkeeper.warm() }
@@ -189,6 +200,64 @@ final class Desktop: NSObject, NSWindowDelegate {
 #if TRIAL
         Trial.start(self)
 #endif
+    }
+
+    // MARK: First launch
+
+    private static let wasThrough = "welcomed", hasBegun = "welcomeBegun"
+    @ObservationIgnored var defaults = UserDefaults.standard
+
+    /// Opens the welcome if something is still missing that Volaire cannot do without.
+    private func greet() -> Bool {
+        refreshAccess()
+        let isAstray = Welcome.isAstray(Bundle.main.bundleURL)
+        guard Welcome.isDue(wasThrough: defaults.bool(forKey: Self.wasThrough), hasBegun: defaults.bool(forKey: Self.hasBegun), isAstray: isAstray, hands: trusted, eyes: screenAllowed, hasSignIn: usesLive) else {
+            defaults.set(true, forKey: Self.wasThrough)
+            return false
+        }
+        if !isAstray { defaults.set(true, forKey: Self.hasBegun) }
+        let steps = Welcome(hears: Voice.isPossible, isAstray: isAstray, keys: { [weak self] in self?.keys.label(.summon) }, access: .real(self))
+        begin(steps, in: WelcomeWindow(steps))
+        steps.start()
+        return true
+    }
+
+    func begin(_ steps: Welcome, in window: NSWindow?) {
+        welcome = (steps, window)
+        window?.delegate = self
+        steps.gotOn = { [weak self] in
+            self?.refreshAccess()
+            self?.showWelcome()
+        }
+        // macOS asks its last question about the screen at the first picture. Better now than during a task.
+        // From there on nothing is missing, so it need not come back, even if somebody closes it instead of taking off.
+        steps.whenReady = { [weak self] in
+            self?.live.prepare()
+            self?.defaults.set(true, forKey: Self.wasThrough)
+        }
+        if steps.page == .ready { steps.whenReady?() }
+        steps.ended = { [weak self] in self?.endWelcome(isReady: $0) }
+        attend()
+        showWelcome()
+    }
+
+    private func showWelcome() {
+        guard let window = welcome?.window else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Whoever closes it early gets the panel, which says what is missing, and sees the welcome again next time.
+    private func endWelcome(isReady: Bool) {
+        guard let (steps, window) = welcome else { return }
+        welcome = nil
+        steps.stop()
+        window?.delegate = nil
+        window?.close()
+        summon(listening: false)
+        attend()
+        // The last page has said that it listens from now on.
+        if isReady, steps.done.contains(.ears), !voice.isInUse { voice.toggle() }
     }
 
     /// While the Mac is locked or its screen sleeps, Volaire could do nothing, so it does not listen either. The same while another user has the screen.
@@ -398,14 +467,16 @@ final class Desktop: NSObject, NSWindowDelegate {
     func summon() { summon(listening: true) }
 
     private func summon(listening: Bool) {
+        if welcome != nil { return showWelcome() }
         captureFront()
         refreshAccess()
         live.prepare()
+        // It has to exist from now on, because it shows whenever the microphone is on.
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
         // Closing a busy workspace would cancel its work and dismiss its sheets.
         if workspaceOpen, studio.locked || workspace?.attachedSheet != nil { return openWorkspace() }
         workspace?.close()
-        let panel = self.panel ?? makePanel()
-        self.panel = panel
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         if !panel.isVisible || !panel.isHere { panel.place() }
         // The panel takes the keyboard without making Volaire the front app.
@@ -526,7 +597,9 @@ final class Desktop: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow, window === workspace else { return }
+        guard let window = notification.object as? NSWindow else { return }
+        if let mine = welcome?.window, window === mine { return endWelcome(isReady: false) }
+        guard window === workspace else { return }
         for sheet in window.sheets { window.endSheet(sheet) }
         workspace = nil
         workspaceOpen = false

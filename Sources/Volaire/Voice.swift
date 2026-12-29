@@ -228,16 +228,14 @@ final class Voice {
 
     // MARK: On and off
 
-    /// The microphone button.
-    func toggle() {
-        if isOpen {
-            wanted = false
-            close()
-        } else {
-            wanted = true
-            open()
-        }
-        defaults.set(wanted, forKey: "voice")
+    func toggle() { turn(on: !isOpen) }
+
+    /// What the user wants from now on.
+    func turn(on: Bool) {
+        wanted = on
+        defaults.set(on, forKey: "voice")
+        // The microphone never opens while there is nothing on the screen that says so.
+        if !on { close() } else if !isAway { open() }
     }
 
     /// The panel was called up, so the next words are for Volaire.

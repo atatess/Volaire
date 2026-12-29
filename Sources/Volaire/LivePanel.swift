@@ -118,7 +118,7 @@ struct LivePanel: View {
 
     /// The ring grows with the sound, so everyone can see that the microphone works.
     private var microphone: some View {
-        Button { voice.toggle() } label: {
+        Button { desktop.toggleVoice() } label: {
             Image(systemName: voice.isOpen ? "mic.fill" : "mic")
                 .font(.system(size: desktop.isLine ? 10 : 13))
                 .foregroundStyle(voice.state == .on ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
@@ -127,6 +127,8 @@ struct LivePanel: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        // Without ChatGPT nobody could answer.
+        .disabled(!desktop.usesLive && !voice.isOpen)
         .accessibilityLabel(voice.isOpen ? "Stop listening" : "Listen")
         .help(voice.isOpen ? "Volaire is listening\(Microphone.name.map { " to \($0)" } ?? ""), and tells what is meant for it. Your voice stays on this Mac. Only words that may be for Volaire go to ChatGPT, with a picture of the screen once it starts on them. Click to switch the microphone off"
               : "Speak instead of typing. Your voice stays on this Mac, and the microphone is on only while this symbol is filled")

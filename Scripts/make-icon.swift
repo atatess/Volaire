@@ -1,9 +1,11 @@
-// Renders the Volaire app icon into an .iconset directory.
-// Usage: swift Scripts/make-icon.swift <output.iconset>
+// Renders the Volaire app icon into an .iconset directory. The round one is for the disk image.
+// Usage: swift Scripts/make-icon.swift <output.iconset> [--round]
 import AppKit
 
 /// All geometry is authored on a 1024-point canvas with a bottom-left origin.
 let canvas: CGFloat = 1024
+let arguments = CommandLine.arguments
+let round = arguments.last == "--round"
 
 func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
     NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
@@ -64,7 +66,7 @@ func setShadow(_ c: NSColor, blur: CGFloat, dy: CGFloat, scale: CGFloat) {
 
 func draw(scale: CGFloat) {
     let tileRect = NSRect(x: 100, y: 100, width: 824, height: 824)
-    let tile = squircle(tileRect, radius: 185)
+    let tile = round ? NSBezierPath(ovalIn: tileRect) : squircle(tileRect, radius: 185)
 
     withState {
         setShadow(color(0x05041A, 0.38), blur: 28, dy: -12, scale: scale)
@@ -150,9 +152,10 @@ func draw(scale: CGFloat) {
     }
 
     // Hairline rim light so the dark top edge separates from dark backgrounds.
-    let rim = squircle(tileRect.insetBy(dx: 1.5, dy: 1.5), radius: 183.5)
-    rim.lineWidth = 3
-    color(0xFFFFFF, 0.13).setStroke()
+    let edge: CGFloat = round ? 26 : 3
+    let rim = round ? NSBezierPath(ovalIn: tileRect.insetBy(dx: edge / 2, dy: edge / 2)) : squircle(tileRect.insetBy(dx: 1.5, dy: 1.5), radius: 183.5)
+    rim.lineWidth = edge
+    (round ? color(0xF4F1FF, 0.92) : color(0xFFFFFF, 0.13)).setStroke()
     rim.stroke()
 }
 
@@ -177,9 +180,8 @@ func render(pixels: Int) throws -> Data {
     return png
 }
 
-let arguments = CommandLine.arguments
-guard arguments.count == 2 else {
-    FileHandle.standardError.write(Data("usage: make-icon.swift <output.iconset>\n".utf8))
+guard arguments.count == (round ? 3 : 2) else {
+    FileHandle.standardError.write(Data("usage: make-icon.swift <output.iconset> [--round]\n".utf8))
     exit(64)
 }
 let output = URL(fileURLWithPath: arguments[1], isDirectory: true)

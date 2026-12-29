@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/hero.svg" alt="Volaire. Say it. Watch your Mac do it." width="100%"></p>
 
 <p align="center">
-<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/badge/release-0.16.1-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Latest release"></a>
+<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/badge/release-0.16.2-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Latest release"></a>
 <img src="https://img.shields.io/badge/macOS-14%2B-8b5cf6?style=for-the-badge&labelColor=110e33&logo=apple&logoColor=white" alt="macOS 14 or later">
 <img src="https://img.shields.io/badge/Swift-6-8b5cf6?style=for-the-badge&labelColor=110e33&logo=swift&logoColor=white" alt="Swift 6">
 <img src="https://img.shields.io/badge/dependencies-0-8b5cf6?style=for-the-badge&labelColor=110e33" alt="No dependencies">
@@ -58,11 +58,18 @@ One Mac, few tasks, recorded computer voices. [What we measured, how, and what w
 
 You need a Mac with Apple silicon, macOS 14 or later (**macOS 26 for voice**) and a ChatGPT plan.
 
+<p align="center"><a href="https://github.com/atatess/Volaire/releases/latest/download/Volaire.dmg"><img src="docs/images/install.png" alt="Left: the disk image. “One last thing by hand. Drag Volaire into Applications.” Right: the first launch, a paper plane on its way past hands, eyes, mind and ears." width="100%"></a></p>
+
 **[Download Volaire](https://github.com/atatess/Volaire/releases/latest/download/Volaire.dmg)**, drag it into Applications and open it from there. Signed and checked by Apple.
 
-1. Allow **Accessibility** and **Screen Recording**, and the **Microphone** if you want to talk to it.
-2. Choose **Continue with ChatGPT**. Requests count against your own plan. There is no API key, and Volaire never buys credits.
-3. Say what you want.
+The first launch asks for what it needs, one thing at a time:
+
+- **Hands:** Accessibility, so it can click and type.
+- **Eyes:** Screen Recording, so it can see the screen.
+- **A mind:** your own ChatGPT plan. There is no API key, and Volaire never buys credits.
+- **Ears:** the Microphone, only if you want to talk to it.
+
+Then say what you want.
 
 <details>
 <summary><b>Build it yourself</b></summary>
@@ -113,10 +120,11 @@ Volaire can read English speech with [Parakeet TDT 0.6B v2](https://huggingface.
 
 Found a way around any of this? [Tell us privately](SECURITY.md).
 
-## Five days, eight releases
+## Five days, nine releases
 
 | Version | What it learned |
 | --- | --- |
+| [**0.16.2**](https://github.com/atatess/Volaire/releases/tag/v0.16.2) · 29 Dec | Installs beautifully and shows newcomers the way |
 | [**0.16.1**](https://github.com/atatess/Volaire/releases/tag/v0.16.1) · 29 Dec | Keeps talk with others out more strictly |
 | [**0.16**](https://github.com/atatess/Volaire/releases/tag/v0.16.0) · 29 Dec | Always listening, no wake word |
 | [**0.15.1**](https://github.com/atatess/Volaire/releases/tag/v0.15.1) · 28 Dec | Takes the link it meant after a near miss |

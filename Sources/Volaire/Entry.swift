@@ -12,7 +12,8 @@ struct Launcher {
         if Trial.plan == nil, !args.dropFirst().contains(where: { $0.hasPrefix("--") && $0 != "--trial" }) { return Trial.handOver() }
 #endif
         if args.count == 2, ["--check-access", "--request-screen-access"].contains(args[1]) {
-            _ = NSApplication.shared
+            // The first launch looks this way whether the screen may be seen by now, without a second icon in the Dock.
+            if args[1] == "--request-screen-access" { _ = NSApplication.shared }
             let screen = CGPreflightScreenCaptureAccess()
                 || (args[1] == "--request-screen-access" && CGRequestScreenCaptureAccess())
             print("Accessibility=\(AXIsProcessTrusted()) ScreenRecording=\(screen)")

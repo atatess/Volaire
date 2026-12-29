@@ -639,7 +639,7 @@ import os
         let voice = voice { try FileEar([], silence: 60) }
         let desktop = Desktop(studio: Studio(connection: plan), voice: voice)
         desktop.studio.resume()
-        voice.toggle()
+        desktop.toggleVoice()
         #expect(voice.isOpen && desktop.usesLive)
         try await until { !desktop.studio.resuming }
         #expect(!desktop.usesLive && voice.state == .off)
@@ -649,7 +649,7 @@ import os
         plan.saved = true
         desktop.studio.resume()
         try await until { desktop.studio.signInIssue != nil }
-        voice.toggle()
+        desktop.toggleVoice()
         #expect(voice.isOpen && desktop.studio.resuming)
         desktop.studio.signIn()
         #expect(!desktop.usesLive && voice.state == .off)

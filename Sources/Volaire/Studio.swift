@@ -77,7 +77,8 @@ final class Studio {
     /// Why the sign-in failed or is not back yet. Unlike `error` it never concerns anything else.
     private(set) var signInIssue: String?
     /// Failed tries to pick up the last sign-in.
-    @ObservationIgnored private var failures = 0
+    /// How often a saved sign-in could not be picked up.
+    @ObservationIgnored private(set) var failures = 0
     @ObservationIgnored private var nap: Task<Void, Never>?
     var model = "" {
         didSet { if model != oldValue { probeTime = nil } }

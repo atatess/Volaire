@@ -204,7 +204,7 @@ struct LiveClientTests {
     }
 
     @Test func twoRepliesAtOnceUseTwoConnections() async throws {
-        let server = try await SocketServer { _, count in [.pause(100), says("reply \(count)"), completes("resp_\(count)")] }
+        let server = try await SocketServer { _, count in [.pause(500), says("reply \(count)"), completes("resp_\(count)")] }
         defer { server.stop() }
         let client = LiveClient(token: "t", settings: settings(server.url))
         async let one = collect(client, request("one", chain: 1))

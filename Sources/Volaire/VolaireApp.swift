@@ -67,10 +67,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    /// Two copies would fight over the shortcuts and the saved sign-in, so the newest one stays.
+    /// Two copies would fight over the shortcuts and the saved sign-in, so the newest one stays. Two that start at the same time must not close each other.
     private func closeOlderCopies() {
         guard let id = Bundle.main.bundleIdentifier else { return }
-        older = NSRunningApplication.runningApplications(withBundleIdentifier: id).filter { $0 != .current }
+        older = NSRunningApplication.runningApplications(withBundleIdentifier: id).filter { $0 != .current && Self.isOlder($0, than: .current) }
         for copy in older { copy.terminate() }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
@@ -78,6 +78,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard app?.bundleIdentifier == id else { return }
             MainActor.assumeIsolated { self?.desktop.keys.registerAgain() }
         }
+    }
+
+    static func isOlder(_ one: NSRunningApplication, than other: NSRunningApplication) -> Bool {
+        isOlder((one.launchDate, one.processIdentifier), than: (other.launchDate, other.processIdentifier))
+    }
+
+    static func isOlder(_ one: (start: Date?, id: Int32), than other: (start: Date?, id: Int32)) -> Bool {
+        // Without a date it was not opened by macOS, and that says nothing about its age.
+        guard let first = one.start, let second = other.start else { return true }
+        return first == second ? one.id < other.id : first < second
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
