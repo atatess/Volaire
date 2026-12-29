@@ -44,7 +44,7 @@ A tiny neural network on your Mac, 305 KB, makes the first guess in about **0.03
 
 <p align="center"><img src="docs/images/skybench.svg" alt="Time to fill 15 fields from a CV. Volaire 13 to 18 seconds, Skydive 24 to 27 seconds as published." width="100%"></p>
 
-| | |
+| Result | On what |
 | ---: | --- |
 | **12 of 14** | tasks right that it had never seen, one try each, median 13 s |
 | **39 of 40** | right on tasks we practised on |
@@ -91,22 +91,7 @@ Volaire can read English speech with [Parakeet TDT 0.6B v2](https://huggingface.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    mic(["Your voice"]) -->|sound stays on the Mac| words["Speech to words"]
-    words --> guess{"For me?<br>305 KB network, 0.03 s"}
-    guess -->|clearly not| drop(["Forgotten"])
-    guess -->|not sure| judge{"ChatGPT:<br>yes or no"}
-    judge -->|no| drop
-    guess -->|likely| loop
-    judge -->|yes| loop
-    typed(["⌥⇧Space"]) --> loop
-    screen["The whole screen"] --> loop["One loop<br>GPT-6.1 Terra, fast mode"]
-    loop --> rules{"Rules in code:<br>serious step?"}
-    rules -->|no| hands["Mouse, keyboard, menus"]
-    rules -->|yes| ask(["Your yes"]) --> hands
-    hands -->|look again| screen
-```
+<p align="center"><img src="docs/images/flow.svg" alt="Your voice becomes words on the Mac. A small network guesses whether they are for Volaire. Clear talk is forgotten, unclear words go to ChatGPT for a yes or no. Requests enter one loop with a picture of the screen, rules in code hold back serious steps for your yes, and mouse and keyboard do the rest." width="100%"></p>
 
 - **One loop, any app.** The model gets the picture, answers in short command lines, and each line runs the moment it arrives. No integrations and no scripts for single sites.
 - **It works while you talk.** The first words already go out. Opening, scrolling and looking around happen during your sentence. What changes something waits for a pause.
@@ -126,7 +111,7 @@ Found a way around any of this? [Tell us privately](SECURITY.md).
 
 ## Five days, seven releases
 
-| | |
+| Version | What it learned |
 | --- | --- |
 | [**0.16**](https://github.com/atatess/Volaire/releases/tag/v0.16.0) · 29 Dec | Always listening, no wake word |
 | [**0.15.1**](https://github.com/atatess/Volaire/releases/tag/v0.15.1) · 28 Dec | Takes the link it meant after a near miss |

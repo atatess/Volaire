@@ -19,9 +19,9 @@ import Testing
             try process.run()
         }
 
+        /// Does not wait for the end: `waitUntilExit` can miss it and then never returns.
         func stop() {
             process.terminate()
-            process.waitUntilExit()
             try? FileManager.default.removeItem(at: file)
         }
     }
