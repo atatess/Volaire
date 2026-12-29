@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/hero.svg" alt="Volaire. Say it. Watch your Mac do it." width="100%"></p>
 
 <p align="center">
-<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/github/v/release/atatess/Volaire?style=for-the-badge&color=8b5cf6&labelColor=110e33&label=release" alt="Latest release"></a>
+<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/badge/release-0.16-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Latest release"></a>
 <img src="https://img.shields.io/badge/macOS-14%2B-8b5cf6?style=for-the-badge&labelColor=110e33&logo=apple&logoColor=white" alt="macOS 14 or later">
 <img src="https://img.shields.io/badge/Swift-6-8b5cf6?style=for-the-badge&labelColor=110e33&logo=swift&logoColor=white" alt="Swift 6">
 <img src="https://img.shields.io/badge/dependencies-0-8b5cf6?style=for-the-badge&labelColor=110e33" alt="No dependencies">
@@ -46,9 +46,9 @@ A tiny neural network on your Mac, 305 KB, makes the first guess in about **0.03
 
 | Result | On what |
 | ---: | --- |
-| **12 of 14** | tasks right that it had never seen, one try each, median 13 s |
-| **39 of 40** | right on tasks we practised on |
-| **6 of 6** | spoken requests done on the real screen in the newest run, with **11 of 11** sentences between people left alone |
+| **12&nbsp;of&nbsp;14** | tasks right that it had never seen, one try each, median 13 s |
+| **39&nbsp;of&nbsp;40** | right on tasks we practised on |
+| **6&nbsp;of&nbsp;6** | spoken requests done on the real screen in the newest run, with **11 of 11** sentences between people left alone |
 | **3%** | of words misheard in hard English recordings, down from 24% with macOS dictation |
 | **0** | dependencies. 31,000 lines of Swift, 27,000 lines of tests |
 
