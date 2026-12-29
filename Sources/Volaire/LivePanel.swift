@@ -99,7 +99,7 @@ struct LivePanel: View {
                 Divider().padding(.horizontal, 14)
                 needs
             } else if live.phase == .idle || live.notice != nil {
-                Text(verbatim: live.notice ?? "ChatGPT sees your whole screen while Volaire works").font(.system(size: 11)).foregroundStyle(Look.quiet)
+                Text(verbatim: live.notice ?? "\(studio.service) sees your whole screen while Volaire works").font(.system(size: 11)).foregroundStyle(Look.quiet)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 41).padding(.trailing, 14).padding(.bottom, 9).padding(.top, -5)
             }
@@ -152,8 +152,8 @@ struct LivePanel: View {
                 Button("Delete now") { desktop.diary?.erase() }.disabled(!desktop.keepsRequests)
             }
             Button("Workspace") { desktop.openWorkspace() }
-            Link("ChatGPT usage", destination: URL(string: "https://chatgpt.com/settings/usage")!)
-            Button("Sign out of ChatGPT", action: studio.signOut)
+            if studio.usesPlan { Link("ChatGPT usage", destination: URL(string: "https://chatgpt.com/settings/usage")!) }
+            Button(studio.usesPlan ? "Sign out of ChatGPT" : "Disconnect \(studio.service)", action: studio.signOut)
         }
         .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().foregroundStyle(.secondary)
     }
@@ -248,7 +248,7 @@ struct ConnectRow: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(waiting ? "Finish signing in in your browser" : "Connect ChatGPT to work in every app").font(.headline)
-                    Text("Volaire uses your ChatGPT plan. While it works, ChatGPT sees your whole screen.")
+                    Text("Volaire uses your ChatGPT plan. While it works, ChatGPT sees your whole screen. For another provider, open Workspace → Account.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()

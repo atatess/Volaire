@@ -44,6 +44,35 @@ The allowed inputs are the search topic and up to 24 eligible link labels at a t
 
 The 0.8 tests used a simulated planner response and a fake account transport.
 
+## Another provider
+
+Volaire also works with any service that has an OpenAI-compatible Chat Completions API. Open **Workspace → Account → Another provider** and enter the address, the exact model name and your key.
+
+| Service | API address |
+| --- | --- |
+| OpenRouter | `https://openrouter.ai/api/v1` |
+| OpenAI with an API key | `https://api.openai.com/v1` |
+| Anthropic | `https://api.anthropic.com/v1` |
+| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| Ollama on this Mac | `http://localhost:11434/v1` |
+| LM Studio on this Mac | `http://localhost:1234/v1` |
+
+**The model** has to understand pictures, call tools and answer with the pixel positions of the picture it got. A model that shrinks pictures or counts positions in another way will click beside its target. To tell whom words are for, it also has to answer within four seconds, so a model that thinks for long is a poor choice for voice. **Reasoning effort** is sent as `reasoning_effort` if you fill it in.
+
+**What is different.** There is no WebSocket, so each reply sends the conversation and its pictures again. There is no fast mode and no web search: Volaire opens a browser instead. A reply that was cut off runs only the lines that were complete.
+
+**Cost.** The provider bills you. One request can take up to 150 replies before Volaire asks to go on, so set a limit there.
+
+**Safety.** The same rules in code hold back serious steps, whichever model works. They were measured with GPT-6.1 Terra only. The key is kept in the login Keychain (`app.volaire.mac.provider`) and sent only to the address you entered, over https. Plain http is allowed only for this Mac and for short local names. Connecting signs Volaire out of ChatGPT, and **Disconnect and delete key** removes the key.
+
+**Measuring one.** This asks the labelled questions of this repository and touches neither mouse nor screen:
+
+```sh
+VOLAIRE_BENCH_BASE=https://openrouter.ai/api/v1 VOLAIRE_BENCH_MODEL=<model> VOLAIRE_BENCH_KEY=<key> swift test --filter ProviderBench
+```
+
+A measurement build takes a provider in its plan too: `"provider": {"base": "…", "model": "…"}`, with the key in `VOLAIRE_PROVIDER_KEY`.
+
 ## Connecting the Workspace
 
 Volaire uses the [official flow for locally hosted apps](https://developers.openai.com/siwc/token-sharing-open-source). The Codex CLI has its own ChatGPT session. Volaire never reads its credentials. The Account panel opens a new registration or reuses this installation’s registration in the system browser. The user selects an account and allows ChatGPT plan usage. Identity alone is insufficient.

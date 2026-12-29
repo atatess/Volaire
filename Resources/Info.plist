@@ -24,13 +24,18 @@
     <string>23</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Volaire listens while it shows the microphone, so you can speak instead of typing. The sound is turned into words on this Mac and never leaves it. The words are sent to ChatGPT, like the ones you type.</string>
+    <string>Volaire listens while it shows the microphone, so you can speak instead of typing. The sound is turned into words on this Mac and never leaves it. The words are sent to ChatGPT or the provider you chose, like the ones you type.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Volaire looks at your screen to do what you ask. While it works on a request, ChatGPT receives pictures of the whole screen.</string>
+    <string>Volaire looks at your screen to do what you ask. While it works on a request, ChatGPT or the provider you chose receives pictures of the whole screen.</string>
 </dict>
 </plist>

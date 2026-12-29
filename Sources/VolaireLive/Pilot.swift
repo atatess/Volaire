@@ -597,7 +597,7 @@ public actor Pilot {
                 (speech, sound, murmur, guessing) = (nil, false, "", false)
                 (openQuestion, hasOpenQuestion) = (nil, false)
                 dropWords()
-                let reason = error is CancellationError ? "The connection to ChatGPT was closed. Try again." : error.localizedDescription
+                let reason = error is CancellationError ? "The connection to the model was closed. Try again." : error.localizedDescription
                 journal.append((.answer, reason))
                 // Without a conversation, the next one starts with everything that was said.
                 if !history.isEmpty { inbox.append(.fact("The task ended there, because something went wrong: \(reason) The user was told. Leave it unless they ask for it again.")) }

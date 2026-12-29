@@ -16,7 +16,7 @@ No plugins. No list of supported apps. No “Hey”. You talk, it is already mov
 ---
 
 > [!WARNING]
-> **Early prototype, real power.** Volaire uses your real mouse and keyboard in every app. While a request runs, it sends pictures of **everything on your screens** to ChatGPT, under your own account. It asks before it sends, deletes, buys or publishes, but it can make mistakes, and a web page can try to mislead it. Close what it should not see, and stay near.
+> **Early prototype, real power.** Volaire uses your real mouse and keyboard in every app. While a request runs, it sends pictures of **everything on your screens** to ChatGPT, under your own account, or to [the provider you choose](docs/model-access.md#another-provider). It asks before it sends, deletes, buys or publishes, but it can make mistakes, and a web page can try to mislead it. Close what it should not see, and stay near.
 
 ## Just say it
 
@@ -56,7 +56,7 @@ One Mac, few tasks, recorded computer voices. [What we measured, how, and what w
 
 ## Get it running
 
-You need a Mac with macOS 14 or later (**macOS 26 for voice**), a current Xcode and a ChatGPT plan.
+You need a Mac with macOS 14 or later (**macOS 26 for voice**), a current Xcode and a ChatGPT plan, or an API key for [another provider](docs/model-access.md#another-provider).
 
 ```sh
 git clone https://github.com/atatess/Volaire.git && cd Volaire
@@ -65,7 +65,7 @@ open dist/Volaire.app
 ```
 
 1. Allow **Accessibility** and **Screen Recording**, and the **Microphone** if you want to talk to it.
-2. Choose **Continue with ChatGPT**. Requests count against your own plan. There is no API key, and Volaire never buys credits.
+2. Choose **Continue with ChatGPT**. Requests count against your own plan. There is no API key, and Volaire never buys credits. To use OpenRouter, Anthropic, Gemini, Ollama or any other OpenAI-compatible service instead, open **Workspace → Account → Another provider**.
 3. Say what you want.
 
 <details>

@@ -6,6 +6,8 @@ enum SecretItem: String, Sendable {
     case registration
     /// Renews access without the browser. OpenAI replaces it at every use.
     case renewal
+    /// Address, model and API key of another provider.
+    case provider
 }
 
 protocol SecretStore: Sendable {
@@ -18,10 +20,12 @@ protocol SecretStore: Sendable {
 /// Uses the login keychain. The data protection keychain needs a provisioned entitlement,
 /// which the ad hoc signed prototype does not have.
 struct KeychainStore: SecretStore {
+    var service = "app.volaire.mac.chatgpt"
+
     private func query(_ item: SecretItem) -> [CFString: Any] {
         [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: "app.volaire.mac.chatgpt",
+            kSecAttrService: service,
             kSecAttrAccount: item.rawValue,
         ]
     }
@@ -62,4 +66,23 @@ struct KeychainStore: SecretStore {
         default: throw PlanSignInError.storage
         }
     }
+}
+
+/// Where the address and API key of another provider are kept, apart from the ChatGPT sign-in.
+public struct ProviderVault: Sendable {
+    public var exists: @Sendable () throws -> Bool
+    public var read: @Sendable () throws -> Data?
+    public var write: @Sendable (Data) throws -> Void
+    public var delete: @Sendable () throws -> Void
+
+    public init(exists: @escaping @Sendable () throws -> Bool, read: @escaping @Sendable () throws -> Data?,
+                write: @escaping @Sendable (Data) throws -> Void, delete: @escaping @Sendable () throws -> Void) {
+        (self.exists, self.read, self.write, self.delete) = (exists, read, write, delete)
+    }
+
+    public static let keychain: ProviderVault = {
+        let store = KeychainStore(service: "app.volaire.mac.provider")
+        return ProviderVault(exists: { try store.contains(.provider) }, read: { try store.read(.provider) },
+                             write: { try store.write($0, .provider) }, delete: { try store.delete(.provider) })
+    }()
 }

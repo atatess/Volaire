@@ -97,6 +97,10 @@ final class Studio {
     private(set) var pins: Set<String> = []
     private(set) var live = false
     private(set) var signedIn = false
+    /// Who gets the pictures and words.
+    private(set) var service = Studio.plan
+    static let plan = "ChatGPT"
+    var usesPlan: Bool { service == Self.plan }
     private(set) var needsRefresh = false
     private(set) var showAccessHelp = false
     private var outputs: [Destination: OutputConnection] = [:]
@@ -127,7 +131,7 @@ final class Studio {
     private let executor = Executor()
 
     init(first: Snapshot = Snapshot(document: UUID(), controls: Practice.initial), surface: (any Surface)? = nil,
-         connection: any PlanConnecting = PlanConnection(),
+         connection: any PlanConnecting = ProviderConnection(),
          connectOutput: @escaping @Sendable (Destination) async throws -> any Surface = { try await $0.connect() },
          readWindow: @escaping @MainActor @Sendable (AppChoice) async throws -> WindowReport = Studio.readOpenWindow,
          searchDriver: any PageSearching = WindowDriver()) {
@@ -302,10 +306,23 @@ final class Studio {
         models = choices
         model = choices.first { $0.id == "gpt-6.3-astra" }?.id ?? first.id
         signedIn = true
+        service = connection.provider?.name ?? Self.plan
         catalogPending = false
         engine = .hosted
         apps.hosted = true
         scheduleExpiry(expiry)
+    }
+
+    /// Connects to another provider, or to ChatGPT if there is none.
+    func connect(to provider: Provider?, key: String = "") {
+        guard !signedIn, !locked else { return }
+        stopResuming()
+        catalogPending = false
+        do { try connection.use(provider, key: key) } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        signIn()
     }
 
     func signIn() {
@@ -397,6 +414,7 @@ final class Studio {
         expiryTask = nil
         probeTime = nil
         signedIn = false
+        service = Self.plan
         catalogPending = false
         models = []
         model = ""
@@ -790,7 +808,7 @@ final class Studio {
         switch item.content {
         case let .probe(probe, selected):
             guard usage.confirmed, hasSelectedModel, selected == model else { return }
-            start("Testing ChatGPT…") { [self] current in
+            start("Testing \(service)…") { [self] current in
                 let start = ContinuousClock.now
                 let reply = try await response(probe.prompt.text, model: selected)
                 try current.check()

@@ -28,12 +28,18 @@ protocol PlanConnecting: AnyObject, Sendable {
     /// Ends the session at once. Throws when the saved sign-in could not be deleted.
     func disconnect() throws
     func forget() throws
+    /// The service in use, if it is not ChatGPT.
+    var provider: Provider? { get }
+    /// The next `connect` uses this service, or ChatGPT if it is nil.
+    func use(_ provider: Provider?, key: String) throws
 }
 
 extension PlanConnecting {
     var settling: Bool { false }
     func settle() async {}
     func save() async -> Bool { true }
+    var provider: Provider? { nil }
+    func use(_ provider: Provider?, key: String) throws {}
 }
 
 @MainActor
