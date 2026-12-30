@@ -107,8 +107,7 @@ import VolaireVoice
     /// It would come back at every start, and nobody could talk to Volaire while it is open.
     @Test func whoClosesTheLastPageIsThroughToo() {
         for isAlreadyThere in [false, true] {
-            let name = "volaire.test.\(UUID().uuidString)", defaults = UserDefaults(suiteName: name)!
-            defer { defaults.removePersistentDomain(forName: name) }
+            let defaults = Slate()
             let mac = Mac(), desktop = Desktop(studio: Studio(connection: FictionalPlan()), mind: { _ in AsyncThrowingStream { $0.finish() } })
             desktop.defaults = defaults
             mac.has = [.hands, .eyes, .mind]
@@ -201,9 +200,8 @@ import VolaireVoice
 
     /// Signing in must not open the microphone behind the welcome, even if it was on in an earlier life.
     @Test func nobodyIsHeardBeforeTheEnd() async throws {
-        let name = "volaire.test.\(UUID().uuidString)", defaults = UserDefaults(suiteName: name)!
+        let defaults = Slate()
         defaults.set(true, forKey: "voice")
-        defer { defaults.removePersistentDomain(forName: name) }
         var opened = 0
         let voice = Voice(defaults: defaults, othersSound: { OtherSound() }, reader: { nil }, ear: { opened += 1; throw VoiceIssue.microphone })
         let plan = FictionalPlan()
@@ -222,8 +220,7 @@ import VolaireVoice
 
     /// Whoever takes off and closes the lid must not be heard, but it listens when they are back.
     @Test func theMicrophoneWaitsForSomebodyToSeeIt() async throws {
-        let name = "volaire.test.\(UUID().uuidString)", defaults = UserDefaults(suiteName: name)!
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = Slate()
         var opened = 0
         let voice = Voice(defaults: defaults, othersSound: { OtherSound() }, reader: { nil }, ear: { opened += 1; throw VoiceIssue.microphone })
         voice.pauses = []

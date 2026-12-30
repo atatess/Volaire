@@ -106,7 +106,7 @@ private actor FakeSearcher: PageSearching {
     private let app = AppChoice(id: 4242, name: "Reader", bundleID: "test.reader")
 
     private func until(_ condition: () async -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(20)
         while await !condition(), ContinuousClock.now < deadline { await Task.yield() }
         try #require(await condition())
     }

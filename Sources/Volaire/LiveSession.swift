@@ -128,7 +128,7 @@ final class PanelDesk: World {
 /// Connects one pilot to the panel. The model sees every display while a request runs.
 @MainActor @Observable
 final class LiveSession {
-    enum Phase: Equatable { case idle, working, asking, confirming(String, id: Int, hand: Bool), finished, stopped, failed }
+    enum Phase: Equatable { case idle, working, asking, confirming(String, id: Int, Matter), finished, stopped, failed }
 
     private(set) var phase = Phase.idle
     private(set) var request = ""
@@ -158,6 +158,8 @@ final class LiveSession {
     @ObservationIgnored let world: any World
     @ObservationIgnored private let mind: Mind
     @ObservationIgnored private let aside: Mind?
+    /// So many seconds the question whom words are for waits for a sign-in that is on its way back.
+    @ObservationIgnored var patience = 10.0
     @ObservationIgnored private var pilot: (model: String, value: Pilot)?
     @ObservationIgnored private let place: PanelPlace?
     @ObservationIgnored private var watch: UserWatch?
@@ -212,15 +214,15 @@ final class LiveSession {
     @ObservationIgnored private var spent = ""
     /// How many words there were at each pause of what is being said.
     @ObservationIgnored private var breaks: [Int] = []
-    /// The last answer that was given with a click or a key.
-    @ObservationIgnored private var answered = (yes: false, at: Date.distantPast)
+    /// The last answer that was given with a click or a key, and to what.
+    @ObservationIgnored private var answered = (yes: false, at: Date.distantPast, question: "", matter: Matter.marked)
     /// Counts stops. What was sent before one never arrives after it.
     @ObservationIgnored private var stops = 0
     /// Requests whose words were taken back. Those that have not reached the pilot by then never do.
     @ObservationIgnored private var dropped: Set<Int> = []
     /// The question that was on screen before such words, or that came while they were on their way.
     /// If none of them reached the pilot, it still waits for the answer.
-    @ObservationIgnored private var waiting: (question: String, id: Int, hand: Bool)?
+    @ObservationIgnored private var waiting: (question: String, id: Int, matter: Matter)?
     /// How the last work ended, if newer words came at that very moment, and the number of the newest request then.
     @ObservationIgnored private var late: (event: PilotEvent, run: Int)?
     /// The first request of the words that were taken back last.
@@ -237,8 +239,10 @@ final class LiveSession {
     @ObservationIgnored private var activity: (any NSObjectProtocol)? { didSet { oldValue.map(ProcessInfo.processInfo.endActivity) } }
     /// Waits until another app has the keyboard, before the first look at the screen.
     @ObservationIgnored var stepAside: (() async -> Void)?
-    /// Whether other apps make sound. Then a voice need not be the user's.
-    @ObservationIgnored var hasCompany: (() -> Bool)?
+    /// Who else can be heard. A yes need not be the user's then.
+    @ObservationIgnored var room: (() -> Answer.Room)?
+    /// The microphone is on, so an answer can be spoken.
+    @ObservationIgnored var hears: (() -> Bool)?
     /// When the words being said began.
     @ObservationIgnored private var spoke = Date.distantPast
     /// When the user last did something themselves while Volaire worked.
@@ -352,16 +356,28 @@ final class LiveSession {
                 "remove that", "remove the drawing", "remove the drawings", "take it away", "temizle", "sil", "onu sil", "çizimi sil", "ekranı temizle"].contains(words)
     }
 
-    /// Whether one of the two hearings is a stop, or ends in one that was said by itself, after a pause.
+    /// Where a stop is among other words.
+    struct Stop: Equatable { var text: String, place: Range<Int> }
+    /// The newest stop in these words that was said by itself, between two pauses. One of the two hearings is enough.
     /// `breaks` are the numbers of words at the pauses before.
-    nonisolated static func isStop(_ words: Words, after breaks: [Int]) -> Bool {
-        if isStop(words.text) || words.other.map(isStop) == true { return true }
+    nonisolated static func stop(in words: Words, after breaks: [Int]) -> Stop? {
         func pieces(_ text: String) -> [Substring] { text.split(whereSeparator: \.isWhitespace) }
-        let all = pieces(words.text)
-        guard let before = breaks.last(where: { $0 < all.count }), before > 0 else { return false }
-        let new = all.count - before
-        return isStop(all.suffix(new).joined(separator: " ")) || words.other.map { isStop(pieces($0).suffix(new).joined(separator: " ")) } == true
+        let all = pieces(words.text), both = [words.text, words.other].compactMap { $0 }
+        if let text = both.first(where: isStop) { return Stop(text: text, place: 0..<all.count) }
+        let breaks = [0] + breaks.filter { $0 > 0 && $0 < all.count }, new = all.count - breaks.last!
+        if breaks.count > 1, let text = both.map({ pieces($0).suffix(new).joined(separator: " ") }).first(where: isStop) { return Stop(text: text, place: all.count - new..<all.count) }
+        // More may have been said before anybody could answer. That can only be told apart where the sound can be cut.
+        // The second hearing does not say when anything was said, so it is only of use with as many words.
+        let same = both.map(pieces).filter { $0.count == all.count }
+        for (from, to) in zip(breaks, breaks.dropFirst()).reversed() where words.cuts.contains(where: { $0.words == to }) {
+            for place in [from..<to, 0..<to] {
+                if let text = same.map({ $0[place].joined(separator: " ") }).first(where: isStop) { return Stop(text: text, place: place) }
+            }
+        }
+        return nil
     }
+    /// Whether these words are a stop, or end in one.
+    nonisolated static func isStop(_ words: Words, after breaks: [Int]) -> Bool { stop(in: words, after: breaks).map { $0.place.upperBound == words.text.split(whereSeparator: \.isWhitespace).count } ?? false }
 
     /// The panel's side of a new request, or of more words for the one that is running.
     private func begin() {
@@ -433,7 +449,7 @@ final class LiveSession {
     /// `isMeant` says that they are certainly for Volaire, and `isGuess` that only their wording speaks for it.
     func hear(_ heard: Heard, began: Date = Date(), isMeant: Bool = false, isGuess: Bool = false) {
         switch heard {
-        case .ready: break
+        case .ready, .missed, .over: break
         // Whoever speaks up may want to change something. The work goes on, and turns where they want it to.
         case .began:
             (spent, breaks, spoke) = ("", [], began)
@@ -452,7 +468,7 @@ final class LiveSession {
                 return stop()
             }
             if !running, Self.isClear(words.text), wipe?() == true { return spent = words.text }
-            if case .confirming(_, let id, _) = phase, Self.isNo(words.text) {
+            if case .confirming(let question, let id, let matter) = phase, Answer.read(words, to: question, matter) == .no {
                 // People also say no to each other. The question can wait until that is clear.
                 guard !isGuess else { return }
                 spent = words.text
@@ -463,14 +479,9 @@ final class LiveSession {
         case .ended(let words):
             defer { (spent, breaks) = ("", []) }
             guard !isSpent(words.text) else { return goOn() }
-            if case .confirming(_, let id, _) = phase, Self.isYes(words.text) {
+            if case .confirming(let question, let id, let matter) = phase, let answer = Answer.read(words, to: question, matter) {
                 spent = words.text
-                if let reason = whyNotSpoken(words) { hint = reason } else { decide(true, id: id) }
-                return goOn()
-            }
-            if case .confirming(_, let id, _) = phase, Self.isNo(words.text) {
-                spent = words.text
-                decide(false, id: id)
+                if case .yes(let yes) = answer, let reason = whyNotSpoken(yes, words, to: question, matter) { hint = reason } else { decide(answer != .no, id: id) }
                 return goOn()
             }
             // “Open Spotify. Stop.” In the middle of a sentence, a pause after the word stop proves nothing yet.
@@ -502,8 +513,21 @@ final class LiveSession {
 
     /// Asks the model whether words were meant for Volaire. Nil when it does not answer in time.
     func isAimed(_ words: Words, sound: OtherSound, before: [Addressee.Line]) -> Task<Bool?, Never> {
-        guard let aside, studio.signedIn, let model = pilot?.model ?? LiveModel.pick(from: studio.models)?.id else { return Task { nil } }
         let question = Addressee.question(words, in: moment, sound: sound, before: before)
+        // Right after the start, the sign-in is still coming back.
+        guard studio.signedIn || !studio.resuming else {
+            return Task {
+                // Nobody expects a request to begin longer after it than that.
+                guard await studio.isBack(within: patience) else { return nil }
+                let answer = isAimed(question)
+                return await withTaskCancellationHandler { await answer.value } onCancel: { answer.cancel() }
+            }
+        }
+        return isAimed(question)
+    }
+
+    private func isAimed(_ question: String) -> Task<Bool?, Never> {
+        guard let aside, studio.signedIn, let model = pilot?.model ?? LiveModel.pick(from: studio.models)?.id else { return Task { nil } }
         let request = LiveRequest(model: model, instructions: Addressee.instructions, fast: LiveSetup.current.fast, fresh: [.user([.text(question)])])
         @Sendable func ask() async -> Bool? {
             var reply = ""
@@ -568,27 +592,28 @@ final class LiveSession {
         }
     }
 
-    /// Anyone nearby can say yes, and so can a film. So it counts only in a quiet place, for a question that was there
-    /// before the words, and never for what is hard to take back. Nil when it counts.
-    private func whyNotSpoken(_ words: Words) -> String? {
-        guard case .confirming(_, _, let hand) = phase else { return "" }
-        let how = "Click, or press \(yesKey?() ?? "the button")."
-        if hand { return "A spoken yes does not count for this, because anyone nearby can say it. " + how }
-        // “Go ahead” and “don't go ahead” sound much alike.
+    /// Anyone nearby can say yes, and so can a film. So it has to be there after the question, and to say as much as that room and that step call for.
+    /// Nil when it counts.
+    private func whyNotSpoken(_ yes: Answer.Yes, _ words: Words, to question: String, _ matter: Matter) -> String? {
+        var yes = yes
+        let how = "press \(yesKey?() ?? "the button")."
         func count(_ text: String) -> Int { text.split(whereSeparator: \.isWhitespace).count }
-        if words.mayBeNo || words.other.map({ Self.isNo($0) || count($0) > count(words.text) }) == true { return "That was not clear. Say it again, or click." }
-        if hasCompany?() == true { return "Other sound is on, so a spoken yes does not count. " + how }
-        return spoke.timeIntervalSince(shown) < 0.3 ? "That came too early to be the answer. Say it again, or click." : nil
+        let other = words.other.map { Answer.read($0, to: question, matter) }
+        // “Go ahead” and “don't go ahead” sound much alike.
+        // For what is hard to take back, both have to be nearly the same: “buy it” and “by it”.
+        if words.mayBeNo || other == .some(.no) || !isYes(other) && (words.other.map { count($0) > count(words.text) || matter.isGrave && !Answer.isNear(words) || Answer.objects($0, but: words.text) } == true) {
+            return "That was not clear. Say it again, or \(how)"
+        }
+        // Either recogniser can miss the name.
+        if case .yes(let other)?? = other, other.isNamed { yes.isNamed = true }
+        let room = room?() ?? .quiet
+        if let more = Answer.missing(yes, to: question, matter, in: room) {
+            let why = switch room { case .quiet: ""; case .unsure: "It was not clear whom that was for. "; case .sound: "Other sound is on. "; case .people: "Others are talking. " }
+            return why + (more.isEmpty ? "A spoken yes does not count for this now. Click, or " : more + ", or ") + how
+        }
+        return spoke.timeIntervalSince(shown) < 0.3 ? "That came too early to be the answer. Say it again, or \(how)" : nil
     }
-
-    nonisolated static func isNo(_ text: String) -> Bool {
-        let words = text.lowercased().replacing("’", with: "'").split { !$0.isLetter && $0 != "'" }.joined(separator: " ")
-        return ["no", "nope", "no no", "don't", "no don't", "do not", "no thanks", "don't do that", "don't send it", "hayır", "yapma", "hayır yapma", "gönderme"].contains(words)
-    }
-    nonisolated static func isYes(_ text: String) -> Bool {
-        let words = text.lowercased().split { !$0.isLetter }.joined(separator: " ")
-        return ["yes", "yes please", "yeah", "yep", "ok", "okay", "sure", "go ahead", "yes go ahead", "do it", "yes do it", "send it", "yes send it", "evet", "tamam", "olur", "gönder", "evet gönder"].contains(words)
-    }
+    private func isYes(_ answer: Answer??) -> Bool { if case .yes?? = answer { true } else { false } }
 
     /// Politeness after the work is done, not a request.
     /// `soFar`: it can still become that.
@@ -606,9 +631,9 @@ final class LiveSession {
                 guard !running, words.text.split(separator: " ").count > 2, !Self.isThanks(words.text, soFar: true), !Self.isClear(words.text) else { return }
             }
             // It counts once it is certain that nothing follows, such as “yes, but not to Bob”.
-            if case .confirming = phase, Self.isYes(words.text) { return }
+            if case .confirming(let question, _, let matter) = phase, case .yes = Answer.read(Words(words.text, other: words.other), to: question, matter) { return }
             // People also say what they click.
-            if running, answered.yes, spoke.timeIntervalSince(answered.at) < 3, Self.isYes(words.text) {
+            if running, answered.yes, spoke.timeIntervalSince(answered.at) < 3, case .yes = Answer.read(words.text, to: answered.question, answered.matter) {
                 spent = words.text
                 return goOn()
             }
@@ -642,7 +667,7 @@ final class LiveSession {
         // Only their own requests. A whole one from before them may still be waiting for the sign-in.
         dropped = dropped.filter { $0 > heardRun }.union(now.run..<max(run + 1, now.run))
         withdrawn = now.run
-        if heardRun < now.run, case .confirming(let question, let id, let hand) = now.before.phase { waiting = (question, id, hand) }
+        if heardRun < now.run, case .confirming(let question, let id, let matter) = now.before.phase { waiting = (question, id, matter) }
         order { await $0.unhear() }
         guard now.isFirst else {
             request = String(now.earlier.dropLast())
@@ -686,10 +711,10 @@ final class LiveSession {
     /// Answers the question with this number. Without one, whichever is on screen.
     /// The second click of a double click must not answer a question nobody has read.
     func decide(_ yes: Bool, id: Int? = nil) {
-        guard case .confirming(_, let current, _) = phase, id == nil || id == current,
+        guard case .confirming(let question, let current, let matter) = phase, id == nil || id == current,
               !yes || Date().timeIntervalSince(shown) >= reading else { return }
         phase = .working
-        answered = (yes, Date())
+        answered = (yes, Date(), question, matter)
         keepTime()
         status = yes ? "Going ahead…" : "Skipping that…"
         confirming?(false)
@@ -801,13 +826,13 @@ final class LiveSession {
                     guard heardRun == run else { break }
                     if let last { hear(last) } else if let waiting {
                         self.waiting = nil
-                        hear(.confirm(waiting.question, id: waiting.id, hand: waiting.hand))
+                        hear(.confirm(waiting.question, id: waiting.id, waiting.matter))
                     }
                 case .event(let event):
                     if heardRun == run { hear(event) } else {
                         switch event {
                         case .finished, .asked, .failed: late = (event, run)
-                        case .confirm(let question, let id, let hand): waiting = (question, id, hand)
+                        case .confirm(let question, let id, let matter): waiting = (question, id, matter)
                         default: break
                         }
                     }
@@ -841,9 +866,10 @@ final class LiveSession {
         case .writing(let text): (message, isWriting) = (text, true)
         case .aims(let point): aimed?(point)
         case .asked(let text): end(.asking, text)
-        case .confirm(let question, let id, let hand):
-            phase = .confirming(question, id: id, hand: hand)
-            hint = ""
+        case .confirm(let question, let id, let matter):
+            phase = .confirming(question, id: id, matter)
+            let aloud = hears?() == true ? Answer.hint(question, matter, in: room?() ?? .quiet) : ""
+            hint = aloud.isEmpty ? "" : aloud + " or “no”."
             keepTime()
             shown = Date()
             confirming?(true)

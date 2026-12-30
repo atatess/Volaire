@@ -83,6 +83,13 @@ final class HotKeys {
     /// Tries the usual combinations again after another copy let go of them.
     func registerAgain() { register(HotKey.standing, again: true) }
 
+    /// For the copy that takes over.
+    func letGo() {
+        pressed = nil
+        for key in grants.keys { system.unregister(key) }
+        grants = [:]
+    }
+
     private func register(_ keys: [HotKey], again: Bool = false) {
         for key in keys {
             let code = system.code(for: key)

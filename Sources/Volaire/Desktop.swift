@@ -49,6 +49,12 @@ final class Desktop: NSObject, NSWindowDelegate {
     /// What was asked lately and what came of it, on this Mac only. Only the real app has one.
     @ObservationIgnored let diary: Diary?
     private(set) var keepsRequests: Bool
+    /// Nil when this copy cannot replace itself.
+    @ObservationIgnored let updater: Updater?
+    /// When the user last had anything to do with Volaire.
+    @ObservationIgnored var used = Date()
+    /// Opened after an update that nobody was to notice.
+    static let quietly = "--after-update"
     @ObservationIgnored private let place: PanelPlace
     @ObservationIgnored private let presence: Presence
     @ObservationIgnored private var panel: QuickPanel?
@@ -58,11 +64,12 @@ final class Desktop: NSObject, NSWindowDelegate {
     /// The first launch. Until it is through there is no panel, and nothing listens.
     @ObservationIgnored private var welcome: (steps: Welcome, window: NSWindow?)?
 
-    init(studio: Studio = Studio(), keys: HotKeys = HotKeys(), voice: Voice = Voice(), mind: Mind? = nil, diary: Diary? = nil) {
+    init(studio: Studio = Studio(), keys: HotKeys = HotKeys(), voice: Voice = Voice(), mind: Mind? = nil, diary: Diary? = nil, updater: Updater? = nil) {
         self.studio = studio
         (self.diary, keepsRequests) = (diary, diary?.isOn == true)
         self.keys = keys
         self.voice = voice
+        self.updater = updater
         session = DesktopSession(studio: studio)
         let place = PanelPlace(), door = PanelDoor(), stage = Stage()
         self.place = place
@@ -93,7 +100,8 @@ final class Desktop: NSObject, NSWindowDelegate {
         }
         live.missed = { [weak self] in self?.summon() }
         live.yesKey = { [weak self] in self?.keys.name(.allow) }
-        live.hasCompany = { [weak self] in self?.voice.hasCompany == true }
+        live.room = { [weak self] in self?.voice.room ?? .quiet }
+        live.hears = { [weak self] in self?.voice.isOpen == true }
         // Speech goes to the app underneath as well as to Volaire, so that is where the keyboard belongs.
         // Words out of a video, or for somebody else, must not take it away from someone who types here.
         live.spoken = { [weak self] sure in
@@ -120,6 +128,18 @@ final class Desktop: NSObject, NSWindowDelegate {
             self?.attend()
         }
         studio.failedToResume = { [weak self] in self?.attend() }
+        updater?.isFree = { [weak self] in self?.isFree == true }
+        updater?.isWorking = { [weak self] in self?.working == true }
+    }
+
+    /// Nobody would notice if Volaire was gone for a moment: nothing runs, waits, is being said or written, also not to others or in a call, and the last time is a while ago.
+    /// A new copy could not tell that the Mac is locked, so it waits for that to end.
+    var isFree: Bool {
+        guard used.timeIntervalSinceNow < -Updater.calm, !working, !writing, goal.isEmpty, !workspaceOpen, welcome == nil, absences.isEmpty, voice.isSilent, !voice.isTalkedOver, !voice.isCall, !presence.bubble.isOpen, !studio.locked else { return false }
+        return switch live.phase {
+        case .idle, .finished, .stopped, .failed: true
+        case .working, .asking, .confirming: false
+        }
     }
 
     /// Listens only while Volaire could do something, and while the panel shows that it listens.
@@ -152,6 +172,7 @@ final class Desktop: NSObject, NSWindowDelegate {
 
     /// `older` copies of Volaire are quitting and may still be saving a renewed sign-in.
     func start(after older: [NSRunningApplication] = []) {
+        if older.isEmpty { defaults.removeObject(forKey: Self.spot) }
         keys.pressed = { [weak self] key in
             switch key {
             case .summon: self?.summon()
@@ -187,9 +208,11 @@ final class Desktop: NSObject, NSWindowDelegate {
         if !Trial.isQuiet { summon(listening: false) }
 #else
         if !greet() {
-            summon(listening: false)
+            // After an update that nobody has asked for, it must not take the keyboard. The panel comes by itself with the microphone.
+            if CommandLine.arguments.contains(Self.quietly) { stand() } else { summon(listening: false) }
             voice.resume()
         }
+        updater?.begin()
 #endif
         voice.warm()
         Task.detached { Doorkeeper.warm() }
@@ -205,6 +228,8 @@ final class Desktop: NSObject, NSWindowDelegate {
     // MARK: First launch
 
     private static let wasThrough = "welcomed", hasBegun = "welcomeBegun"
+    /// Where the user has put the panel. A copy that takes over leaves it there.
+    static let spot = "panelSpot"
     @ObservationIgnored var defaults = UserDefaults.standard
 
     /// Opens the welcome if something is still missing that Volaire cannot do without.
@@ -268,6 +293,8 @@ final class Desktop: NSObject, NSWindowDelegate {
                     MainActor.assumeIsolated {
                         guard let self else { return }
                         if isAbsent { self.absences.insert(begins) } else { self.absences.remove(begins) }
+                        // Whoever comes back wants something.
+                        self.used = Date()
                         self.attend()
                     }
                 }
@@ -342,6 +369,7 @@ final class Desktop: NSObject, NSWindowDelegate {
     // MARK: Voice
 
     private func hear(_ heard: Heard) {
+        used = Date()
         if heard == .began {
             refreshAccess()
             presence.isTyped = false
@@ -358,6 +386,7 @@ final class Desktop: NSObject, NSWindowDelegate {
     private func keep(_ words: String) { goal = goal.isEmpty ? words : goal + " " + words }
 
     private func worked(_ on: Bool) {
+        used = Date()
         justStopped = !on && live.phase == .stopped
         if on { return voice.stay() }
         if justStopped {
@@ -464,9 +493,16 @@ final class Desktop: NSObject, NSWindowDelegate {
         withObservationTracking { arrange() } onChange: { [weak self] in Task { @MainActor in self?.follow() } }
     }
 
+    /// Ready, without showing anything.
+    private func stand() {
+        live.prepare()
+        panel = panel ?? makePanel()
+    }
+
     func summon() { summon(listening: true) }
 
     private func summon(listening: Bool) {
+        used = Date()
         if welcome != nil { return showWelcome() }
         captureFront()
         refreshAccess()
@@ -524,12 +560,14 @@ final class Desktop: NSObject, NSWindowDelegate {
         panel.escape = { [weak self] in self?.escape() }
         panel.submit = { [weak self] in self?.submit() }
         panel.delegate = self
+        if let spot = defaults.string(forKey: Self.spot) { panel.chosen = NSPointFromString(spot) }
         follow()
         return panel
     }
 
     /// The panel has the keyboard, or the app underneath has it again.
     func took(keys on: Bool) {
+        used = Date()
         writing = on
         updatePlace()
         live.hold(on)
@@ -545,7 +583,9 @@ final class Desktop: NSObject, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) {
-        if notification.object as? NSWindow === panel { panel?.wasMoved() }
+        guard let panel, notification.object as? NSWindow === panel else { return }
+        panel.wasMoved()
+        if let spot = panel.chosen { defaults.set(NSStringFromPoint(spot), forKey: Self.spot) }
         updatePlace()
     }
     func windowDidResize(_ notification: Notification) { updatePlace() }
@@ -606,6 +646,13 @@ final class Desktop: NSObject, NSWindowDelegate {
         // A panel request that is still settling uses the same Studio.
         if !session.running { studio.stop() }
         attend()
+    }
+
+    /// Another copy takes over. For a moment there are two, and only that one may hear or show anything.
+    func letGo() {
+        keys.letGo()
+        quit()
+        for window in NSApp?.windows ?? [] { window.orderOut(nil) }
     }
 
     func quit() {
@@ -757,7 +804,7 @@ final class QuickPanel: NSPanel {
     // MARK: Place
 
     /// The middle of its upper edge, if the user has moved it.
-    private var chosen: NSPoint?
+    var chosen: NSPoint?
     private var isPlacing = false
     private var isLine = false
     private var home: NSScreen?

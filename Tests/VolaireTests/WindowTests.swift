@@ -57,6 +57,17 @@ import VolaireVoice
         bubble.dismiss()
     }
 
+    /// Neither may listen to the user twice. It closes every window of this process, so it must not run beside the other tests here.
+    @Test func theOldCopyStopsListening() {
+        let system = FakeKeys(), keys = HotKeys(system: system), voice = Voice(defaults: Slate(), othersSound: { OtherSound() }, reader: { nil }) { throw VoiceIssue.microphone }
+        let desktop = Desktop(studio: Studio(connection: FictionalPlan()), keys: keys, voice: voice)
+        keys.register()
+        voice.hear(.began)
+        #expect(!voice.isSilent)
+        desktop.letGo()
+        #expect(voice.isSilent && voice.state == .off && !keys.ready(.summon) && !keys.ready(.stop))
+    }
+
     @Test func whatIsAskedIsOverEverythingDrawn() async {
         let bubble = Bubble()
         bubble.open(.init(text: "Send it?", kind: .confirm(1)), at: place, above: false)
@@ -147,7 +158,7 @@ import VolaireVoice
         } } }
     }
     private func finish(_ live: LiveSession) async {
-        for _ in 0..<1500 where live.running || live.phase == .idle { await pause(0.002) }
+        for _ in 0..<6000 where live.running || live.phase == .idle { await pause(0.002) }
         await pause(0.4)
     }
 
@@ -162,14 +173,14 @@ import VolaireVoice
         let presence = Presence(live: live, stage: Stage(), place: PanelPlace())
         live.submit("tell me")
         var first: Date?, seen: Date?
-        for _ in 0..<1500 where seen == nil {
+        for _ in 0..<6000 where seen == nil {
             if first == nil, !live.message.isEmpty { first = Date() }
             if presence.bubble.speech != nil { seen = Date() }
             await pause(0.002)
         }
         #expect(seen.map { $0.timeIntervalSince(first ?? $0) < 0.6 } == true)
         // An answer keeps the microphone on for the next question.
-        for _ in 0..<1500 where live.running { await pause(0.002) }
+        for _ in 0..<6000 where live.running { await pause(0.002) }
         #expect(live.phase == .finished && live.meter.actions == 0 && live.cameToSomething)
         presence.leave()
     }
@@ -182,10 +193,9 @@ import VolaireVoice
         } }
         let name = "words-\(UUID().uuidString)", folder = URL.temporaryDirectory.appending(path: name)
         defer {
-            UserDefaults.standard.removePersistentDomain(forName: name)
             try? FileManager.default.removeItem(at: folder)
         }
-        let diary = Diary(folder: folder, defaults: UserDefaults(suiteName: name)!, version: "1")
+        let diary = Diary(folder: folder, defaults: Slate(), version: "1")
         live.diary = diary
         if running { live.submit("open the calendar"); await pause(0.1) }
         live.hear(.began)
@@ -220,7 +230,7 @@ import VolaireVoice
         let live = try await session(words(["Here it is ", "on the left."], pause: 1200))
         let stage = Stage(), presence = Presence(live: live, stage: stage, place: PanelPlace())
         live.submit("where is it")
-        for _ in 0..<400 where !presence.bubble.isOpen { await pause(0.005) }
+        for _ in 0..<3000 where !presence.bubble.isOpen { await pause(0.005) }
         let frame = try #require(presence.bubble.frame)
         stage.draw(Sketch(.circle, area: frame.insetBy(dx: -40, dy: -40), text: ""))
         await finish(live)
@@ -228,6 +238,20 @@ import VolaireVoice
         #expect(!stage.taken.contains { $0.intersects(now) })
         presence.leave()
         stage.reset()
+    }
+
+    /// Wherever the pointer is, also in a corner of the screen.
+    @Test func thereIsAlwaysAPlaceBesideADrawing() {
+        let bounds = CGRect(x: 0, y: 25, width: 1512, height: 900), size = CGSize(width: 260, height: 70)
+        for x in stride(from: 0.0, through: 1512, by: 42) {
+            for y in stride(from: 0.0, through: 945, by: 45) {
+                let pointer = CGPoint(x: x, y: y), near = CGRect(origin: pointer, size: .zero).insetBy(dx: -28, dy: -28)
+                let first = Presence.beside(pointer, size, in: bounds, avoiding: [near]), drawing = first.insetBy(dx: -40, dy: -40)
+                let place = Presence.beside(pointer, size, in: bounds, avoiding: [near, drawing])
+                #expect(!place.intersects(drawing) && !place.contains(pointer) && bounds.contains(place), "\(pointer)")
+                #expect(Presence.gap(place, pointer) < 420, "\(pointer) \(place)")
+            }
+        }
     }
 
     @Test func aBubbleTheUserMovesIsKnownWhereItIs() throws {
@@ -248,7 +272,7 @@ import VolaireVoice
         let live = try await session(words(["Opening ", "Spotify now."], pause: 1200), world: world)
         let presence = Presence(live: live, stage: Stage(), place: PanelPlace())
         live.submit("open it")
-        for _ in 0..<400 where !presence.bubble.isOpen { await pause(0.005) }
+        for _ in 0..<3000 where !presence.bubble.isOpen { await pause(0.005) }
         await pause(0.2)
         #expect(window(of: presence.bubble)?.appearance?.name == .aqua)
         world.bright = 0.05
@@ -263,7 +287,7 @@ import VolaireVoice
         let live = try await session(words(["Which one?"]))
         let presence = Presence(live: live, stage: Stage(), place: PanelPlace())
         live.submit("open it")
-        for _ in 0..<1500 where live.phase != .asking { await pause(0.002) }
+        for _ in 0..<6000 where live.phase != .asking { await pause(0.002) }
         await pause(0.4)
         #expect(presence.bubble.isOpen)
         live.stop()

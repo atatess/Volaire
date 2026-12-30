@@ -39,9 +39,9 @@ import os
         @MainActor init(_ sound: OtherSound = OtherSound(), attentive: Bool = true) {
             let now = OSAllocatedUnfairLock(initialState: sound)
             self.sound = now
-            voice = Voice(defaults: UserDefaults(suiteName: "volaire.test.\(UUID().uuidString)")!, othersSound: { now.withLock { $0 } }, reader: { nil }) { throw VoiceIssue.microphone }
-            voice.heard = { [unowned self] in heard.append($0) }
-            voice.left = { [unowned self] in left.append($0) }
+            voice = Voice(defaults: Slate(), othersSound: { now.withLock { $0 } }, reader: { nil }) { throw VoiceIssue.microphone }
+            voice.heard = { [weak self] in self?.heard.append($0) }
+            voice.left = { [weak self] in self?.left.append($0) }
             voice.judge = { [judge] words, _, before in judge.ask(words.text, before) }
             if attentive { voice.stay() }
         }
@@ -169,6 +169,8 @@ import os
 
     @Test func aStopWaitsForNobody() async {
         let room = Room(Self.music)
+        room.voice.hear(.ready)
+        room.heard = []
         room.say("Delete the old ones")
         room.voice.hear(.began)
         room.voice.hear(.paused(Words("Stop.")))
@@ -410,7 +412,7 @@ import os
         room.voice.hear(.ended(Words(all)))
         await room.judge.answer(all, true)
         for _ in 0..<4000 where room.heard.last != .ended(Words(all)) { try await Task.sleep(for: .milliseconds(2)) }
-        #expect(room.heard.last == .ended(Words(all)) && desktop.live.request == all)
+        #expect(room.heard.last == .ended(Words(all)) && desktop.live.request == all, "\(room.heard.suffix(3)) “\(desktop.live.request)” \(desktop.live.phase)")
         desktop.live.stop()
     }
 
@@ -458,7 +460,8 @@ import os
         Volaire, 7 s ago: “Chocolate or lemon?”
         In front: Safari
         Music is playing on this Mac.
-        Heard before: (to the assistant) “bake a cake” (not to the assistant) “are you hungry”
+        Said to Volaire before: “bake a cake”
+        Heard before, and Volaire did not react: “are you hungry”
         Heard now: “lemon” Also heard as: “Lemmon”
         """)
         // Whatever a page or a film says stays inside its quotation marks.

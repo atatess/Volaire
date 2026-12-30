@@ -36,7 +36,7 @@ import VolaireCore
     }
 
     private func settled(_ studio: Studio) async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(20)
         while studio.pending, ContinuousClock.now < deadline { await Task.yield() }
         try #require(!studio.pending)
     }

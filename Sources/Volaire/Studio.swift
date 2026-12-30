@@ -281,6 +281,19 @@ final class Studio {
         while resuming, failures == before, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
+    /// Whether the sign-in that is being picked up again comes back in so many seconds. One try can fail, or take for ever.
+    /// Somebody waits, so the next one comes after a second, or at once if the last has failed before.
+    func isBack(within seconds: Double) async -> Bool {
+        let end = Date() + seconds
+        var known = failures, next = Date()
+        while !signedIn, resuming, Date() < end, !Task.isCancelled {
+            if failures != known { (known, next) = (failures, Date() + 1) }
+            if Date() >= next { nap?.cancel() }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return signedIn
+    }
+
     private func trouble(_ error: any Error) {
         self.error = error.localizedDescription
         signInIssue = self.error

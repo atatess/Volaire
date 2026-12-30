@@ -62,17 +62,18 @@ import VolaireVoice
         init(_ seed: UInt64) {
             chance = Chance(state: seed)
             let sound = sound
-            voice = Voice(defaults: UserDefaults(suiteName: "volaire.test.order")!, othersSound: { sound.withLock { $0 } }, reader: { nil }) { throw VoiceIssue.microphone }
-            voice.heard = { [unowned self] in heard($0) }
-            voice.meant = { [unowned self] in
-                guard works else { return }
+            voice = Voice(defaults: Slate(), othersSound: { sound.withLock { $0 } }, reader: { nil }) { throw VoiceIssue.microphone }
+            voice.heard = { [weak self] in self?.heard($0) }
+            voice.meant = { [weak self] in
+                guard let self, works else { return }
                 isWanted = true
                 // What was said behind it has been said during its task, also when that only begins with this yes.
                 let known = sentences.last { $0.began <= voice.began }?.number ?? 0
                 for said in open where !said.follows && !said.isCorrection && said.number > known { said.isCorrection = true }
                 for said in open where said.follows { (said.follows, said.isCorrection) = (false, true) }
             }
-            voice.look = { [unowned self] words, sound, _, isWhole in
+            voice.look = { [weak self] words, sound, _, isWhole in
+                guard let self else { return Task { nil } }
                 guard let said = sentence(words.text) else { return Task { .likely } }
                 let text = words.text, isCall = !sound.recording.isEmpty
                 // In a sentence that has work of its own, the session tells what was before it.
@@ -89,7 +90,8 @@ import VolaireVoice
                     return look
                 }
             }
-            voice.judge = { [unowned self] words, _, before in
+            voice.judge = { [weak self] words, _, before in
+                guard let self else { return Task { nil } }
                 for line in before where !line.text.isEmpty && !told.contains(line.text) { faults.append("told of “\(line.text)”") }
                 told.insert(words.text)
                 guard let said = sentence(words.text) else { return Task { true } }
@@ -322,9 +324,9 @@ import VolaireVoice
     }()
 
     @Test func whateverHappensInWhicheverOrderTheRulesHold() async throws {
-        defer { UserDefaults().removePersistentDomain(forName: "volaire.test.order") }
         var requests = 0, others = 0, failed = 0
         for seed in Self.seeds where failed < 3 {
+            await Task.yield()
             let world = World(UInt64(seed))
             var expected: [(Said, String)] = []
             for _ in 0..<Int.random(in: 1...4, using: &world.chance) {

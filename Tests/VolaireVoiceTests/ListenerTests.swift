@@ -129,8 +129,16 @@ struct SpokenFile {
     /// The names of the voices that this Mac has.
     static let voices: Set<String> = Set(AVSpeechSynthesisVoice.speechVoices().map(\.name))
 
+    /// Gone with the tests.
+    private static let folder: URL = {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "volaire-speech-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        atexit { try? FileManager.default.removeItem(at: SpokenFile.folder) }
+        return folder
+    }()
+
     init(_ text: String, voice: String = "Samantha") throws {
-        url = FileManager.default.temporaryDirectory.appending(path: "volaire-\(UUID().uuidString).wav")
+        url = Self.folder.appending(path: "\(UUID().uuidString).wav")
         let say = Process()
         say.executableURL = URL(filePath: "/usr/bin/say")
         say.arguments = ["-v", voice, "-o", url.path, "--data-format=LEI16@16000", text]

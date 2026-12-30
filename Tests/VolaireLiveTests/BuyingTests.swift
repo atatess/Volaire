@@ -10,7 +10,7 @@ struct BuyingTests {
                      "Kaufen", "Jetzt kaufen", "Kauf abschließen", "Zahlungspflichtig bestellen", "Finalizar compra", "Valider la commande"] {
             var target = Target(app: "Google Chrome", bundle: "com.google.Chrome", role: "AXButton", names: [name])
             target.page = "example.com/marka"
-            #expect(Consequence.judge(try Step.parse("click 10,10 \(name)"), on: target).matter?.needsHand == true, "\(name)")
+            #expect(Consequence.judge(try Step.parse("click 10,10 \(name)"), on: target).matter?.isGrave == true, "\(name)")
         }
     }
 

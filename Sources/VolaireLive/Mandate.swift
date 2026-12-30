@@ -20,8 +20,8 @@ public enum Matter: String, CaseIterable, Sendable {
 
     /// The heaviest first.
     static let byWeight: [Matter] = [.pay, .access, .erase, .install, .run, .launch, .unclear, .publish, .send, .upload, .call, .answer, .submit, .delete, .setting, .marked]
-    /// Anyone nearby can say yes. These take a click or a key.
-    public var needsHand: Bool { [.pay, .access, .erase, .run, .launch, .install].contains(self) }
+    /// Hard to take back, or for good. Anyone nearby can say “yes”, so a spoken one has to say what it is for.
+    public var isGrave: Bool { [.pay, .access, .erase, .run, .launch, .install].contains(self) }
 }
 
 /// Which switches of the Mac the user has asked to turn on or off, taken from their own words alone.

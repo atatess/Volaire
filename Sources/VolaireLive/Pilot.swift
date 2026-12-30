@@ -13,8 +13,7 @@ public enum PilotEvent: Equatable, Sendable {
     /// Work is paused until the user answers.
     case asked(String)
     /// One step waits for the user's yes. The number belongs to this question alone.
-    /// `hand` means that it takes a click or a key, because anyone nearby can say yes.
-    case confirm(String, id: Int, hand: Bool)
+    case confirm(String, id: Int, Matter)
     case finished(String)
     case stopped
     /// The words that started this work were not for Volaire after all.
@@ -1967,6 +1966,16 @@ public actor Pilot {
             try proceed(reply)
         }
         var verdict = judged(said)
+        if verdict.question != nil, case .press = step, !shows(aim.target) {
+            // A browser reports what was typed a moment later. The question has to show it, and a yes is about a field that holds it.
+            let before = aim.target
+            try await wait(for: &aim, step, points, reply, upTo: 0.3, until: shows)
+            try await requireFront(&reply)
+            (subject, reply.target) = (aim.target, aim.target)
+            verdict = judged(said)
+            // The letters can switch on the button that sends them. Anything else that has come up meanwhile, such as a dialog, has not been looked at yet.
+            if let change = before.change(to: aim.target), change != Target.text, change != Target.button || verdict.question == nil { throw Refusal(reason: "\(change) changed at the last moment. Look again") }
+        }
         // A command does what its keys do, so the rules for those hold as well.
         // Without Command, most of them would be typing where the keyboard is, and a command types nothing.
         let keys = aim.target.shortcut.flatMap { $0.modifiers.contains(.command) || $0.key.count > 1 || Places.isJetBrains(aim.target) ? $0 : nil }
@@ -2001,7 +2010,10 @@ public actor Pilot {
                 wish = wishes?.covering(step, on: subject).map(\.key).first { !spent.contains($0) }
             } while known != mandate || sound || speech != nil
             if wish != nil { trace?("covered", question) } else {
-                try await confirm(question, matter, step, spots, points, aim, reply)
+                try await confirm(question, matter, step, spots, points, aim, reply) { [typed] now in
+                    let next = Consequence.judge(step, on: now, landing: aim.landing, at: points, typed: typed, written: written, said: said, final: isFinal)
+                    return next == .go || next.question == question
+                }
                 if matter == .setting { hasAgreed = true }
                 if case .drag = step, matter == .unclear, aim.landing?.pid == subject.pid, !Places.changesPlace(subject.bundle) { trusted.insert(subject.pid) }
             }
@@ -2125,9 +2137,9 @@ public actor Pilot {
         return aim
     }
 
-    /// Reads the keyboard's place again until it is a good one, for half a second at most.
-    private func wait(for aim: inout Aim, _ step: Step, _ points: [CGPoint], _ reply: Reply, until good: (Target) -> Bool) async throws {
-        let limit = hostTime() + 0.5
+    /// Reads the keyboard's place again until it is a good one, but not for long.
+    private func wait(for aim: inout Aim, _ step: Step, _ points: [CGPoint], _ reply: Reply, upTo longest: TimeInterval = 0.5, until good: (Target) -> Bool) async throws {
+        let limit = hostTime() + longest
         while !good(aim.target), hostTime() < limit {
             try await Task.sleep(for: .milliseconds(20))
             try proceed(reply)
@@ -2318,7 +2330,7 @@ public actor Pilot {
         return known == .none ? nil : known
     }
 
-    private func confirm(_ question: String, _ matter: Matter, _ step: Step, _ spots: [Spot], _ points: [CGPoint], _ aim: Aim, _ reply: Reply) async throws {
+    private func confirm(_ question: String, _ matter: Matter, _ step: Step, _ spots: [Spot], _ points: [CGPoint], _ aim: Aim, _ reply: Reply, asks: @escaping (Target) -> Bool) async throws {
         trace?("confirm", question)
         let before = try await world.scene()
         try proceed(reply)
@@ -2328,21 +2340,32 @@ public actor Pilot {
         questions += 1
         hasAsked = true
         let id = questions
-        report(.confirm(question, id: id, hand: matter.needsHand))
+        report(.confirm(question, id: id, matter))
         let yes = await withCheckedContinuation { decision = (id, $0) }
         try proceed(reply)
         trace?("decided", yes ? "yes" : "no")
         guard yes else { throw Refusal(reason: "the user declined") }
-        try await requireSame(step, spots, points, aim, since: before, reply)
+        try await requireSame(step, spots, points, aim, since: before, reply, asks: asks)
     }
 
-    /// A yes covers exactly what the user was asked about, so it must still be there.
-    private func requireSame(_ step: Step, _ spots: [Spot], _ points: [CGPoint], _ aim: Aim, since before: Scene, _ reply: Reply) async throws {
+    /// A yes covers exactly what the user was asked about, so it must still be there. `asks` says what they would be asked now.
+    private func requireSame(_ step: Step, _ spots: [Spot], _ points: [CGPoint], _ aim: Aim, since before: Scene, _ reply: Reply, asks: ((Target) -> Bool)? = nil) async throws {
         try proceed(reply)
         (staleSpot, staleControl) = (nil, nil)
         try await requireUnchanged(step, spots, since: before)
         let now = try await self.aim(step, points)
-        guard aim.target.holds(now.target), now.landing?.steady == aim.landing?.steady else { throw Refusal(reason: "what it would act on has changed meanwhile. Look again") }
+        guard let change = aim.target.change(to: now.target) ?? (now.landing?.steady == aim.landing?.steady ? nil : "where it would be dropped") else { return }
+        // Only the letters that Volaire had typed before the question can still have been on their way.
+        // “Ann” that a page has turned into “Annabel Stone” meanwhile is something else.
+        let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if change == Target.text, !shows(aim.target), now.target.text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(typed), asks?(now.target) == true { return }
+        throw Refusal(reason: "what it would act on has changed meanwhile: \(change). Look again")
+    }
+
+    /// Whether the field that has the keyboard says that it holds what was typed last. One that cannot be read says nothing.
+    private func shows(_ target: Target) -> Bool {
+        let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typed.isEmpty || target.secure || !Places.isText(target.role) || target.text.contains(typed)
     }
 
     /// Steps that can set something off, rather than write or move.

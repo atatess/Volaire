@@ -85,10 +85,25 @@ public struct Target: Equatable, Sendable {
         return copy
     }
 
-    /// Whether `now` is still what the user was asked about. A page is not always read to its end, so only two different answers are a difference.
-    func holds(_ now: Target) -> Bool {
-        (submits == nil || now.submits == nil || submits == now.submits) && (page.isEmpty || now.page.isEmpty || page == now.page) && isOn == now.isOn && steady == now.steady
+    /// Whether `now` is still what the user was asked about.
+    func holds(_ now: Target) -> Bool { change(to: now) == nil }
+
+    /// What about it is no longer as it was when the user was asked. A page is not always read to its end, so only two different answers are a difference.
+    func change(to now: Target) -> String? {
+        let (old, new) = (steady, now.steady)
+        if old.pid != new.pid || old.bundle != new.bundle || old.app != new.app { return "the app in front" }
+        if old.unread != new.unread { return "what the app says" }
+        if old.window != new.window { return "the window" }
+        if !page.isEmpty, !now.page.isEmpty, page != now.page { return "the page" }
+        if old.role != new.role || old.names != new.names { return "the control" }
+        if isOn != now.isOn { return "the switch" }
+        if let submits, let button = now.submits, submits != button { return Self.button }
+        var same = new
+        same.text = old.text
+        // Whatever else is known of it, and the text last, because only that can be explained.
+        return old != same ? "something around it" : old.text != new.text ? Self.text : nil
     }
+    static let text = "the text", button = "the button of the form"
 
     func inside(_ path: some Sequence<String>) -> Target {
         var copy = self
@@ -175,7 +190,7 @@ enum Consequence {
         // Option turns "Empty Trash…" into the command that no longer asks.
         if target.role == "AXMenuItem" {
             if held.contains(.option) {
-                return .confirm("Press “\(short(target.names.first ?? label))” with Option in \(place(target))? macOS may not ask again.", .unclear)
+                return .confirm("Press “\(short(target.names.first ?? label))” with Option in \(place(target))? macOS may not ask again.", matter(target.names.first ?? label, target))
             }
             // “Open With” and “Always Open With” say it for the apps in their menus.
             let path = target.names + target.menus
@@ -410,6 +425,35 @@ enum Consequence {
         default: return .go
         }
         return talks || target.submits == nil ? .confirm("Press Return\(field) in \(place(target))? It can submit the form.", heavier(talks ? .send : .submit, target)) : .go
+    }
+
+    /// How many buttons behind a web field, and in front of it, can be the one that Return presses. Where money is paid, any of them can.
+    static func reach(_ target: Target) -> (after: Int, before: Int) { (150, Places.handlesMoney(target) ? 150 : 5) }
+
+    /// The button that Return in a web field presses, when it calls for a yes. The names are those of the buttons `after` the field, in reading
+    /// order, and of those `before` it, the nearest first. Empty when there is none, nil when nobody can say.
+    static func pressed(_ after: [[String]], _ before: [[String]], isWhole: Bool, on target: Target) -> String? {
+        let kind = target.holding("AXButton"), reach = reach(target)
+        func serious(_ names: [String]) -> String? { names.first { Wording.isSerious($0, kind) } }
+        if Places.handlesMoney(target) {
+            return (after + before).lazy.compactMap(serious).first ?? (isWhole && after.count < reach.after && before.count < reach.before ? "" : nil)
+        }
+        // Whatever else stands near it, paying is worth a question. To subscribe to a channel or a letter costs nothing.
+        if let pays = after.prefix(40).lazy.compactMap(serious).first(where: { matter($0, kind) == .pay && !Wording.subscribes($0) }) { return pays }
+        // A form ends with its button. So the first one behind the field that says what it does is the one, and those further down belong to something else.
+        // Beside “Add” or “Save”, it can be one of the next three. A draft is there to be sent, however far away that is.
+        var left: Int?
+        for names in after {
+            if let name = serious(names), left == nil || [.send, .publish, .submit, .pay].contains(matter(name, kind)) { return name }
+            if names.contains(where: Wording.drafts) { left = .max } else if names.contains(where: { Wording.saves($0) || Wording.helps($0) }) { left = max(left ?? 0, 3) } else if let now = left {
+                // “Delete” beside “Add” belongs to a list.
+                left = now - 1
+                if left == 0 { return "" }
+            } else if names.contains(where: Wording.finishes) { return "" }
+        }
+        // When so many of them say nothing, none that follows belongs to this field.
+        let isRead = isWhole || after.count >= 60
+        return (left == nil ? before.lazy.compactMap(serious).first : nil) ?? (isRead ? "" : nil)
     }
 
     // MARK: Questions

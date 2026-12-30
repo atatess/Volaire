@@ -181,6 +181,30 @@ private struct Room {
     }
 }
 
+/// The reader writes nothing for “evet”, and neither does English dictation. That is no English word on which both agree.
+@Test func nothingInEnglishIsNoAgreementOnEnglish() {
+    for home in [0, 1] {
+        var room = Room()
+        room.turns = Turns(tongues: 2, reader: 0)
+        if home == 1 {
+            room.say("Tell mom", "Tamam")
+            room.write(1, "Tamam", sure: 0.99, until: 1.3)
+            room.play(3, -70)
+            room.heard = []
+        }
+        let from = room.turns.time
+        room.play(0.5, -20)
+        room.play(0.24, -70)
+        if let part = room.turns.unread { room.heard += room.turns.read([], in: part) }
+        room.play(0.12, -70)
+        for (tongue, text, sure) in [(1, "Evet", 0.97), (0, "", nil)] as [(Int, String, Double?)] {
+            room.heard += room.turns.wrote(Written(.first, text, from: from + 0.1, to: from + 0.5, settled: true, settledUntil: from + 0.9, tongue: tongue, sure: sure))
+        }
+        room.play(3, -70)
+        #expect(room.end?.text == "Evet" && room.end?.tongue == 1, "before: \(home): \(room.heard)")
+    }
+}
+
 @Test func halfASentenceInAnotherLanguageIsNotShownAsEnglish() {
     var turns = Turns(tongues: 2, reader: 0), heard: [Heard] = []
     func play(_ seconds: Double, _ level: Double) { for _ in 0..<Int((seconds / 0.02).rounded()) { heard += turns.sound(level, lasting: 0.02) } }

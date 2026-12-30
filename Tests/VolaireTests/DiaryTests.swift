@@ -5,9 +5,8 @@ import Testing
 @Suite struct DiaryTests {
     private func fresh() -> (diary: Diary, folder: URL, end: () -> Void) {
         let name = "diary-\(UUID().uuidString)", folder = URL.temporaryDirectory.appending(path: name)
-        let diary = Diary(folder: folder, defaults: UserDefaults(suiteName: name)!, version: "Volaire 1 (1)")
+        let diary = Diary(folder: folder, defaults: Slate(), version: "Volaire 1 (1)")
         return (diary, folder, {
-            UserDefaults.standard.removePersistentDomain(forName: name)
             try? FileManager.default.removeItem(at: folder)
         })
     }

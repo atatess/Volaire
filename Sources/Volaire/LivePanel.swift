@@ -153,6 +153,7 @@ struct LivePanel: View {
                 Button("Show in Finder") { desktop.showRequests() }.disabled(!desktop.keepsRequests)
                 Button("Delete now") { desktop.diary?.erase() }.disabled(!desktop.keepsRequests)
             }
+            Menu("Volaire \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")") { UpdateMenu(updater: desktop.updater) }
             Button("Workspace") { desktop.openWorkspace() }
             Link("ChatGPT usage", destination: URL(string: "https://chatgpt.com/settings/usage")!)
             Button("Sign out of ChatGPT", action: studio.signOut)

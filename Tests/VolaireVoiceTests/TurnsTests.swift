@@ -13,20 +13,21 @@ private struct Stage {
     var words: [(text: String, from: Double, to: Double)] = []
     var second: String?
     private var given = 0
-    private var due: (until: Double, at: Double)?
+    /// It answers one after the other, however late.
+    private var due: [(until: Double, at: Double)] = []
 
     mutating func play(_ seconds: Double, _ level: Double) {
         let end = turns.time + seconds
         while turns.time < end - 0.001 {
             add(turns.sound(level, lasting: 0.02))
-            if let until = turns.settle { turns.settle = nil; asked.append(until); due = (until, turns.time + delay) }
+            if let until = turns.settle { turns.settle = nil; asked.append(until); due.append((until, turns.time + delay)) }
             // A word shows up 0.3 s after it was said.
-            while given < words.count, turns.time >= words[given].to + 0.3, due == nil {
+            while given < words.count, turns.time >= words[given].to + 0.3, due.isEmpty {
                 let text = words[...given].drop { $0.from < settled }.map(\.text).joined(separator: " ")
                 add(turns.wrote(Written(.first, text, from: words[given].from, to: words[given].to, settled: false, settledUntil: settled)))
                 given += 1
             }
-            if let due, turns.time >= due.at { settle(due.until) }
+            if let next = due.first, turns.time >= next.at { due.removeFirst(); settle(next.until) }
         }
     }
 
@@ -34,7 +35,6 @@ private struct Stage {
     private mutating func settle(_ until: Double) {
         let new = words.filter { $0.from >= settled && $0.to <= until }
         given = max(given, words.filter { $0.to <= until }.count)
-        due = nil
         settled = until
         guard let first = new.first, let last = new.last else {
             return add(turns.wrote(Written(.first, "", from: until, to: until, settled: true, settledUntil: until)))
@@ -56,7 +56,7 @@ private struct Stage {
     var kinds: [String] {
         heard.compactMap { switch $0.what {
         case .began: "began"
-        case .words, .ready: nil
+        case .words, .ready, .missed, .over: nil
         case .paused(let words): "paused " + words.text
         case .ended(let words): "ended " + words.text
         case .nothing: "nothing"
@@ -417,5 +417,143 @@ private func afterASentence(_ sound: Double = 0.3) -> Stage {
     for (written, meant) in [(".... Open the calculator", "Open the calculator"), ("in.... Show me the cheapest flight", "Show me the cheapest flight"), ("… Open it", "Open it"),
                              ("Open the calculator", "Open the calculator"), ("No. Not that one", "No. Not that one"), ("3.5 is enough", "3.5 is enough"), ("Wait... no", "Wait... no")] {
         #expect(Turns.withoutDots(written) == meant)
+    }
+}
+
+/// Whoever goes on working while they speak must not have to wait, and the next request must not end up in this one.
+@Test(arguments: [0.12, 0.2, 0.35, 0.7]) func typingDoesNotKeepASentenceOpen(_ gap: Double) {
+    var stage = Stage()
+    stage.play(1, -60)
+    stage.say("open the budget")
+    let end = stage.turns.time
+    while stage.turns.time < end + 6 {
+        stage.play(0.04, -25)
+        stage.play(gap, -60)
+    }
+    #expect(stage.kinds.contains("ended open the budget"))
+    let ended = stage.heard.first { if case .ended = $0.what { true } else { false } }?.at ?? .infinity
+    #expect(ended < end + (gap < 0.15 ? 5.2 : 1.8), "\(ended - end)")
+}
+
+/// A word that begins just before the pause would count is not torn apart, so the recogniser is not asked for its last words then.
+@Test(arguments: ["open", "would you please open"], [0.22, 0.24, 0.26, 0.28]) func aWordThatBeginsInTimeIsNoPause(_ first: String, _ silence: Double) {
+    var stage = Stage()
+    stage.play(1, -60)
+    stage.say(first)
+    stage.play(silence - 0.06, -60)
+    stage.say("Spotify")
+    #expect(stage.asked.isEmpty && stage.time(isPause) == nil, "\(stage.asked)")
+    stage.play(2, -60)
+    #expect(stage.kinds == ["began", "paused \(first) Spotify", "ended \(first) Spotify"], "\(stage.kinds)")
+}
+
+/// Sounds that are long enough for a word, but bring none, end it later. That is the only thing that does, so it must not take for ever.
+@Test func noiseWithoutWordsDoesNotKeepASentenceOpenForEver() {
+    var stage = Stage()
+    stage.play(1, -60)
+    stage.say("open the budget")
+    let end = stage.turns.time
+    while stage.turns.time < end + 9 {
+        stage.play(0.1, -25)
+        stage.play(0.36, -60)
+    }
+    let ended = stage.time(isEnd) ?? .infinity
+    #expect(stage.kinds.contains("ended open the budget") && (end + 3..<end + 6.5).contains(ended), "\(ended - end)")
+}
+
+/// A soft “stop” is hardly louder than the room, and for less time than a click. It counts all the same when it is written before the end.
+/// To wait longer for it brought nothing: with real recognisers, 52 of 60 such words were heard, and 54 without.
+@Test(arguments: [0.02, 0.04, 0.06, 0.08, 0.14], [0.36, 0.44]) func aSoftWordAfterAPauseCounts(_ loud: Double, _ silence: Double) {
+    var stage = Stage()
+    stage.play(1, -60)
+    stage.say("and that is why")
+    stage.play(silence, -60)
+    stage.words.append(("stop", stage.turns.time, stage.turns.time + 0.25))
+    let at = stage.turns.time
+    stage.play(loud, -40)
+    stage.play(4, -60)
+    #expect(stage.kinds == ["began", "paused and that is why", "paused and that is why stop", "ended and that is why stop"], "\(stage.kinds)")
+    // It was said by itself. Without that pause it would be no stop.
+    let words = stage.heard.compactMap { if case .paused(let words) = $0.what { words } else { nil } }.last
+    #expect(words?.breaks == [4], "\(words?.breaks ?? [])")
+    // The end comes as soon after it as after any other word.
+    #expect((stage.time(isEnd) ?? .infinity) < at + loud + 1.8, "\((stage.time(isEnd) ?? .infinity) - at)")
+}
+
+/// On a busy Mac the recogniser answers late, and somebody can have gone on by then. The pause was there all the same, and only it makes this a stop.
+@Test(arguments: [0.15, 0.4, 0.7, 1.2], [0.34, 0.5, 0.9]) func aPauseCountsHoweverSlowTheRecogniserIs(_ delay: Double, _ silence: Double) {
+    var stage = Stage()
+    stage.delay = delay
+    stage.play(1, -60)
+    stage.say("and that is why")
+    stage.play(silence, -60)
+    stage.say("stop")
+    stage.play(5, -60)
+    let last = stage.heard.compactMap { if case .ended(let words) = $0.what { words } else { nil } }.last
+    #expect(last?.text == "and that is why stop" && last?.breaks == [4], "\(stage.heard.map(\.what))")
+}
+
+/// Music leaves no silence between words, so the time without new ones divides them.
+@Test func aStopOverMusicIsApartFromTheTalkBeforeIt() {
+    var stage = Stage()
+    // Any softer, and it would soon pass for the noise of the room.
+    let music = -10.0
+    func say(_ text: String) {
+        for word in text.split(separator: " ") {
+            stage.words.append((String(word), stage.turns.time, stage.turns.time + 0.3))
+            stage.play(0.3, music)
+        }
+    }
+    stage.play(0.4, music)
+    say("and that is why")
+    stage.play(2.36, music)
+    say("stop")
+    stage.play(4, music)
+    #expect(stage.heard.contains { if case .paused(let words) = $0.what { words.text == "and that is why stop" && words.breaks == [4] } else { false } }, "\(stage.heard)")
+}
+
+/// A click after the last word costs a moment at most, and more of them cost no more.
+@Test(arguments: [0.32, 0.5, 0.8, 1.05]) func clicksAfterASentenceHardlyHoldItUp(_ first: Double) {
+    for count in 1...6 {
+        var stage = Stage()
+        stage.play(1, -60)
+        stage.say("open the budget")
+        let end = stage.turns.time - 0.05
+        stage.play(first - 0.05, -60)
+        for _ in 0..<count {
+            stage.play(0.02, -25)
+            stage.play(0.3, -60)
+        }
+        stage.play(3, -60)
+        let ended = (stage.time(isEnd) ?? .infinity) - end
+        #expect(ended < 1.4, "\(count) from \(first): \(ended)")
+        // Work has started long before that.
+        #expect((stage.time(isPause) ?? .infinity) - end < 0.6)
+    }
+}
+
+/// Somebody who thinks for a moment and goes on is still in the same sentence, also with a soft beginning.
+@Test func aWordAfterAClickStillBelongsToTheSentence() {
+    var stage = Stage()
+    stage.play(1, -60)
+    stage.say("open Spotify")
+    stage.play(0.5, -60)
+    stage.play(0.02, -25)
+    stage.play(0.2, -60)
+    stage.say("now")
+    stage.play(3, -60)
+    #expect(stage.kinds.filter { $0.hasPrefix("ended") } == ["ended open Spotify now"], "\(stage.kinds)")
+}
+
+/// The next word can begin just before the sentence would have ended. It takes a moment to tell a word from a click.
+@Test func aWordThatBeginsInTimeKeepsTheSentenceOpen() {
+    for silence in stride(from: 0.9, through: 1.02, by: 0.02) {
+        var stage = Stage()
+        stage.play(1, -60)
+        stage.say("open Spotify")
+        stage.play(silence, -60)
+        stage.say("now")
+        stage.play(3, -60)
+        #expect(stage.kinds.filter { $0.hasPrefix("ended") } == ["ended open Spotify now"], "\(silence): \(stage.kinds)")
     }
 }

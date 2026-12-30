@@ -10,9 +10,16 @@ public struct Words: Equatable, Sendable {
     public var breaks: [Int]?
     /// There may have been a “no” as well. It was most likely a noise, so it is in neither text, but it matters after a yes.
     public var mayBeNo: Bool
+    /// Where the sound can be cut: in each silence so far, and now.
+    public var cuts: [Cut]
+    /// So many of the words were said before this time, in seconds of the sound.
+    public struct Cut: Equatable, Sendable {
+        public var words: Int, at: Double
+        public init(_ words: Int, at: Double) { (self.words, self.at) = (words, at) }
+    }
 
-    public init(_ text: String, other: String? = nil, tongue: Int = 0, breaks: [Int]? = nil, mayBeNo: Bool = false) {
-        (self.text, self.other, self.tongue, self.breaks, self.mayBeNo) = (text, other, tongue, breaks, mayBeNo)
+    public init(_ text: String, other: String? = nil, tongue: Int = 0, breaks: [Int]? = nil, mayBeNo: Bool = false, cuts: [Cut] = []) {
+        (self.text, self.other, self.tongue, self.breaks, self.mayBeNo, self.cuts) = (text, other, tongue, breaks, mayBeNo, cuts)
     }
 
     /// The same words are the same, however they were said.
@@ -28,10 +35,14 @@ public enum Heard: Equatable, Sendable {
     case words(String)
     /// A short silence. These words are settled, but more can follow.
     case paused(Words)
+    /// The recogniser was late, and somebody has gone on since that silence. A stop before it still counts.
+    case missed(Words)
     /// A long silence. This was all of it.
     case ended(Words)
     /// The sound had no words in it.
     case nothing
+    /// As asked, everything up to this time is over. What comes next was said after it.
+    case over(Double)
 }
 
 /// Something a recogniser wrote. Times are seconds of the sound it was given.
@@ -66,9 +77,20 @@ private struct Hearing: Sendable {
     }
     private(set) var first: [Piece] = [], second: [String] = []
     private(set) var firstOpen = "", secondOpen = ""
+    /// Where the sound of `firstOpen` begins, and how far it had listened by then.
+    private var openFrom = 0.0, openTo = 0.0
     private var letters = 0.0, weight = 0.0
-    /// How many words there were at each pause before this one, and at this one.
-    private(set) var breaks: [Int] = [], pause: Int?
+    /// How many words there were at each pause without a silence, as with music, and at this one.
+    private var known: [Int] = [], pause: Int?
+    /// It begins anew in each silence, so the pieces tell how many words there were before it, however late they come.
+    func count(before rest: Double) -> Int { Self.count(first.filter { $0.counts && $0.from < rest }.map(\.text)) }
+    /// The same where the sound can be cut. When it had not even listened to the next sound, all that it guesses was said before that. On a busy Mac it can be seconds behind.
+    func count(before rest: Double, next sound: Double) -> Int { count(before: rest) + (openTo <= sound ? Self.count([open]) : 0) }
+    /// How many words there were at each pause before this one. `rests` are the silences before the newest sound.
+    func breaks(_ rests: [Double]) -> [Int] {
+        let all = count
+        return Set(known + rests.map(count(before:))).filter { $0 > 0 && $0 < all }.sorted()
+    }
     var settledUntil = 0.0
     /// The same for the second hearing, once there is one.
     var secondUntil: Double?
@@ -97,7 +119,7 @@ private struct Hearing: Sendable {
                         isFresh = false
                     }
                 }
-            } else { firstOpen = text }
+            } else { (firstOpen, openFrom, openTo) = (text, new.from, new.to) }
             settledUntil = max(settledUntil, new.settledUntil)
         }
     }
@@ -111,11 +133,11 @@ private struct Hearing: Sendable {
         (self.cut, isFresh) = (nil, true)
     }
 
-    /// `isNew`: there was sound since the last one. Otherwise only the words were put right.
-    mutating func pauses(isNew: Bool) {
-        if isNew, let pause, breaks.last != pause { breaks.append(pause) }
+    /// `isNew`: there was sound since the last one. Otherwise only the words were put right. `wasSilent`: the last one was a silence.
+    mutating func pauses(isNew: Bool, wasSilent: Bool) {
+        if isNew, !wasSilent, let pause, known.last != pause { known.append(pause) }
         if isNew { before = newest }
-        let count = text.split(whereSeparator: \.isWhitespace).count
+        let count = count
         // The sound since then was a breath or a key. What the second hearing makes of it is no word either.
         if before.words > 0, count == before.words { (second, secondOpen) = (Array(second.prefix(before.second)), "") }
         (pause, newest) = (count, (count, second.count))
@@ -123,12 +145,26 @@ private struct Hearing: Sendable {
 
     mutating func clear() { self = Hearing(settledUntil: settledUntil, secondUntil: secondUntil) }
 
+    /// Forgets everything that was said before this time. The second hearing does not say when that was, so nothing of it stays.
+    mutating func clear(before time: Double) {
+        let (kept, open, from, to, cut, isFresh) = (first.filter { $0.from >= time }, firstOpen, openFrom, openTo, cut, isFresh)
+        clear()
+        (first, self.cut, self.isFresh) = (kept, cut, isFresh)
+        if from >= time { (firstOpen, openFrom, openTo) = (open, from, to) }
+        for piece in kept where piece.counts {
+            letters += Double(piece.text.count)
+            weight += Double(piece.text.count) * piece.sure
+        }
+    }
+
     init(settledUntil: Double = 0, secondUntil: Double? = nil) { (self.settledUntil, self.secondUntil) = (settledUntil, secondUntil) }
 
     /// A guess that is most often a breath. It counts once it is settled or grows. The recogniser takes many of them back without a word.
     var isGuess: Bool { isFresh && !firstOpen.isEmpty && Turns.isScrap(firstOpen, short: true) }
     private var open: String { isGuess ? "" : firstOpen }
     var text: String { Turns.join(first.filter(\.counts).map(\.text) + [open]) }
+    var count: Int { Self.count([text]) }
+    private static func count(_ pieces: [String]) -> Int { pieces.reduce(0) { $0 + $1.split(whereSeparator: \.isWhitespace).count } }
     /// Everything it settled, however unsure it was.
     var raw: String { Turns.join(first.map(\.text)) }
     /// The words so far, without a “no” on its own that it is less sure of. For the sound of `part`, everything it wrote counts.
@@ -143,6 +179,7 @@ private struct Hearing: Sendable {
     func stops(after time: Double) -> [ReadWord] { first.filter { $0.from > time && Turns.isStop($0.text) }.map { ReadWord($0.text, from: $0.from, to: $0.to, sure: $0.sure) } }
     var again: String { Turns.join(second + [secondOpen]) }
     var isOpen: Bool { !open.isEmpty }
+    func isOpen(before time: Double) -> Bool { isOpen && openFrom < time }
     /// Whether anything of it is settled.
     var hasSettled: Bool { letters > 0 }
     /// How sure it is of all settled words together.
@@ -161,6 +198,8 @@ public struct Turns: Sendable {
         /// Without a silence, as with music, this long without a new word counts as a pause.
         /// The recogniser can be more than a second behind, and a pause in the middle of a word would tear it apart.
         public var still = 2.0
+        /// The same with sound that comes and goes, as from a keyboard, which could be somebody who speaks on. The recogniser is never that far behind.
+        public var noise = 4.0
         /// How much louder than the room speech is, in decibels.
         public var margin = 12.0
         /// Quieter than this is never speech.
@@ -197,6 +236,8 @@ public struct Turns: Sendable {
     private var loud: [(from: Double, to: Double)] = []
     /// Sound this short can be a key or a click.
     private var loudFor = 0.0
+    /// The newest sound of any length.
+    private var burst = (from: 0.0, to: 0.0)
     private var quietSince = 0.0
     /// When the newest sound after a pause started.
     private var resumed = 0.0
@@ -214,8 +255,12 @@ public struct Turns: Sendable {
     /// Until where the recogniser was asked to settle its words, and when.
     private var asked: (until: Double, at: Double)?
     private var paused: Words?
-    /// Since when it was quiet at the last pause.
-    private var broke: Double?
+    /// Since when it was quiet at the last pause, and whether it really was.
+    private var broke: (since: Double, isSilent: Bool)?
+    /// The silences before the newest sound: their middle, where the sound can be cut in them, when the next sound came, and whether the words before them had come in time.
+    private var silences: [(middle: Double, rest: Double, next: Double, isTold: Bool)] = []
+    /// Nothing that was said before this counts any more, however it is written.
+    private var floor = 0.0
     /// Set when the recogniser should settle everything up to this time. Whoever reads it sets it to nil.
     public var settle: Double?
     /// The language that somebody better reads, if there is one, and what they make of this sentence. The recogniser knows the names, and takes over when the reader fails.
@@ -242,19 +287,33 @@ public struct Turns: Sendable {
         var heard: [Heard] = []
         if level > max(room + limits.margin, limits.least) {
             if let last = loud.last, from - last.to < 0.12 { loud[loud.count - 1].to = time } else { loud.append((from, time)) }
-            if from - quietSince >= limits.pause { resumed = from }
             if loud.count > 400 { loud.removeFirst(200) }
+            burst = (loudFor > 0 ? burst.from : from, time)
             loudFor += lasting
-            quietSince = time
+            // A silence goes on across the click of a key.
+            if loudFor >= 0.08 {
+                if burst.from - quietSince >= limits.pause { goOn(burst.from) }
+                quietSince = time
+            }
             if loudFor >= 0.08, !speaking {
                 (speaking, began, told, changed) = (true, from, false, time)
                 // Words often begin softly.
-                if reader != nil { script = Script(from: max(0, from - 0.4)) }
+                if reader != nil { script = Script(from: max(floor, from - 0.4)) }
                 heard.append(.began)
             }
-        } else if time - quietSince > 0.15 { loudFor = 0 }
+        } else if time - burst.to > 0.15 { loudFor = 0 }
         guard speaking else { return heard }
         return heard + advance()
+    }
+
+    /// It was quiet, and now there is a new sound. What comes before the silence and after it was said apart, also when the recogniser has not had the time to answer in between.
+    private mutating func goOn(_ sound: Double) {
+        resumed = sound
+        guard speaking else { return }
+        // The reader dates a word up to 0.3 s late, so the last one can seem to come after the sound has ended.
+        let middle = (quietSince + sound) / 2
+        script?.pauses.append(middle)
+        silences.append((middle, quietSince + limits.pause / 2, sound, broke?.since == quietSince))
     }
 
     /// Nobody has spoken for so many seconds, and nothing is expected any more. A click of a key is not speech.
@@ -269,8 +328,8 @@ public struct Turns: Sendable {
     private mutating func choose() {
         guard hearings.count > 1 else { return }
         if let reader, let script, script.sure >= 0.85 { return tongue = reader }
-        // “Yes” was “yes” to both of them, and dictation was still surer of a Turkish “yer”. A stop is never overruled like that.
-        if let reader, let script, !script.isForeign, Script.isSame(script.raw, hearings[reader].raw), hearings.indices.allSatisfy({ $0 == reader || !Self.isStop(hearings[$0].text) }) { return tongue = reader }
+        // “Yes” was “yes” to both of them, and dictation was still surer of a Turkish “yer”. A stop is never overruled like that, and nothing by nothing.
+        if let reader, let script, !script.raw.isEmpty, !script.isForeign, Script.isSame(script.raw, hearings[reader].raw), hearings.indices.allSatisfy({ $0 == reader || !Self.isStop(hearings[$0].text) }) { return tongue = reader }
         let before = hearings[home], isLate = asked.map { time - $0.at > limits.wait } ?? false
         tongue = home
         // It has a short word too, and says in a moment how sure it is.
@@ -283,18 +342,20 @@ public struct Turns: Sendable {
     }
 
     private mutating func advance() -> [Heard] {
+        // Nothing ends while a sound could still become a word.
+        let now = loudFor > 0 && loudFor < 0.08 ? burst.from : time
         // Music or a fan can hide the silence. Then no new words are the sign.
-        let quiet = max(time - quietSince, hasWords ? time - max(changed, resumed) - limits.still + limits.pause : 0)
+        let quiet = max(now - quietSince, hasWords ? limits.pause + max(time - max(changed, resumed) - limits.still, time - changed - limits.noise) : 0)
         guard hasWords else {
             // One short word can be on its way for a while, and it may be “stop”. So the recogniser is asked before this counts as no speech.
-            let silence = time - max(quietSince, began)
+            let silence = now - max(quietSince, began)
             if silence < limits.pause { asked = nil } else if asked == nil {
                 asked = (time, time)
                 if settledUntil < quietSince { cut() }
             }
             let isOver = (isRead || silence > limits.end) && silence > (hearings.contains(where: \.isGuess) ? limits.end : limits.patience) && settledUntil >= quietSince || silence > limits.wait
-            // Nothing is held up that long. Words that come later still count.
-            guard isOver || !told && time - began > 1.6 else { return [] }
+            // Nothing is held up that long. Words that come later still count. The reader's first ones are only believed once it has written them twice.
+            guard isOver || !told && time - began > 1.6 && script?.count ?? 0 == 0 else { return [] }
             defer { if isOver { reset() } else { told = true } }
             return told ? [] : [.nothing]
         }
@@ -311,14 +372,16 @@ public struct Turns: Sendable {
         let settled = isSettled(asked), late = time - asked.at
         if settled || late > limits.patience {
             choose()
-            for index in hearings.indices { hearings[index].pauses(isNew: broke != quietSince) }
-            if let broke, broke != quietSince { script?.pauses.append(broke) }
+            for index in hearings.indices { hearings[index].pauses(isNew: broke?.since != quietSince, wasSilent: broke?.isSilent == true) }
+            // With music there is no silence to tell the words apart.
+            if let broke, broke.since != quietSince, !broke.isSilent { script?.pauses.append(broke.since) }
             if isRead, let until = script?.until { script?.rest(at: min(quietSince + 0.15, until)) }
-            broke = quietSince
+            broke = (quietSince, time - quietSince >= limits.pause)
             let words = words
             // Only another language made anything of it, and is not sure at all, or has not settled it yet.
             if words.text.isEmpty {
-                guard quiet >= limits.end, !isOpen && !hearings.contains(where: \.isGuess) || late > limits.wait else { return [] }
+                // The reader writes English nonsense for it at once. On a busy Mac, the right language can come seconds later.
+                guard quiet >= limits.end, settled && !isOpen && !hearings.contains(where: \.isGuess) || late > limits.wait else { return [] }
                 defer { reset() }
                 return told ? [] : [.nothing]
             }
@@ -363,7 +426,25 @@ public struct Turns: Sendable {
         for index in hearings.indices { hearings[index].clear() }
         script = goesOn && reader != nil ? Script(from: time) : nil
         home = tongue
-        (shown, asked, paused, broke) = ("", nil, nil, nil)
+        (shown, asked, paused, broke, silences) = ("", nil, nil, nil, [])
+    }
+
+    /// Whoever listens has taken everything up to this time for all of it. What has been said since then is something new, and what was said before never counts again.
+    public mutating func end(at cut: Double) -> [Heard] {
+        guard speaking, began < cut else { return [.over(cut)] }
+        floor = cut
+        loud = loud.filter { $0.to > cut }.map { (max($0.from, cut), $0.to) }
+        let since = loud.first?.from
+        for index in hearings.indices { hearings[index].clear(before: cut) }
+        home = tongue
+        (shown, paused, broke, silences) = ("", nil, nil, silences.filter { $0.rest > cut })
+        // Asked again in the middle of a new word, the recogniser would tear it apart.
+        asked = asked.flatMap { $0.until > cut ? ($0.until, time) : nil }
+        (speaking, told, began, changed) = (since != nil, false, since ?? time, time)
+        script = since != nil && reader != nil ? Script(from: cut) : nil
+        script?.pauses = silences.map(\.middle)
+        // Somebody has already gone on, although the words can take a while.
+        return [.over(cut)] + (speaking ? [.began] : []) + show()
     }
 
     // MARK: Words
@@ -372,7 +453,7 @@ public struct Turns: Sendable {
         let text = new.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // In a silence, a recogniser sometimes writes a word that nobody said.
         let silent = !loud.contains { $0.from < new.to + 0.1 && $0.to > new.from - 0.1 && $0.to > began - 0.1 }
-        let counts = speaking && !silent && !text.isEmpty
+        let counts = speaking && !silent && !text.isEmpty && new.from >= floor
         guard hearings.indices.contains(new.tongue) else { return [] }
         switch new.source {
         case .second:
@@ -386,11 +467,16 @@ public struct Turns: Sendable {
             }
             return speaking && hasWords ? advance() : []
         case .first:
-            let before = self.text(new.tongue)
+            let before = self.text(new.tongue), count = hearings[new.tongue].count
             hearings[new.tongue].wrote(new, counts ? text : "", least: limits.alone)
             if new.settled { hearings[new.tongue].begin(new.settledUntil) }
             // Settling words can change them. That is no sign that someone still speaks. New words in any language are one.
             if asked == nil || !new.settled, speaking, self.text(new.tongue) != before { changed = time }
+            // It was a soft word and no click. The pause before it is over, and a new one has begun.
+            if counts, let asked, hearings[new.tongue].count > count, let sound = loud.last(where: { $0.from > max(quietSince, asked.until - 0.1) && $0.from < new.to + 0.1 && $0.to > new.from - 0.1 }) {
+                goOn(sound.from)
+                (quietSince, self.asked) = (sound.to, nil)
+            }
         }
         // In a long sentence, parts are settled on the way. They tell the language early.
         if new.settled, counts, hearings[home].hasSettled || self.text(home).isEmpty { choose() }
@@ -406,7 +492,21 @@ public struct Turns: Sendable {
         // The sound went on without words for a while, so whoever listens has been told that it was nothing.
         let begins = told
         told = false
-        return (begins ? [.began] : []) + [.words(now)] + advance()
+        return (begins ? [.began] : []) + missed() + [.words(now)] + advance()
+    }
+
+    /// What was said before the last silence, once more has come and nobody has been told of it.
+    private mutating func missed() -> [Heard] {
+        guard let last = silences.last, !last.isTold else { return [] }
+        // Words that are still open do not say when they were spoken.
+        if tongue != reader || readWords == nil, hearings[tongue].isOpen(before: last.rest) { return [] }
+        let now = words, all = now.text.split(whereSeparator: \.isWhitespace)
+        guard let count = now.cuts.last(where: { $0.at == last.rest })?.words, count > 0, count < all.count else { return [] }
+        silences[silences.count - 1].isTold = true
+        // The second hearing does not say when anything was said, so it is only of use with as many words.
+        let other = now.other?.split(whereSeparator: \.isWhitespace)
+        return [.missed(Words(all.prefix(count).joined(separator: " "), other: other?.count == all.count ? other?.prefix(count).joined(separator: " ") : nil, tongue: now.tongue,
+                              breaks: now.breaks?.filter { $0 < count }, cuts: now.cuts.filter { $0.at <= last.rest }))]
     }
 
     /// The sound has ended, for example because the microphone was switched off.
@@ -435,9 +535,10 @@ public struct Turns: Sendable {
     public mutating func read(_ words: [ReadWord], in part: Range<Double>) -> [Heard] {
         // Another sentence may have begun since.
         guard speaking, let reader, script?.from == part.lowerBound, part.upperBound > script?.until ?? 0 else { return [] }
-        let before = text(reader)
+        let before = text(reader), count = script?.count ?? 0
         script?.read(words.filter { word in loud.contains { $0.from < word.to + 0.3 && $0.to > word.from - 0.3 } }, until: part.upperBound)
-        if asked == nil, text(reader) != before { changed = time }
+        // In a pause, words that are put right are no sign that somebody still speaks, but more of them are.
+        if asked == nil ? text(reader) != before : script?.count ?? 0 > count { changed = time }
         return show()
     }
 
@@ -477,6 +578,10 @@ public struct Turns: Sendable {
     private var words: Words {
         var words = written
         words.mayBeNo = hearings[tongue].mayBeNo(from: limits.doubt, to: limits.certain)
+        let read = tongue == reader ? readWords : nil
+        words.cuts = silences.map { silence in .init(read.flatMap { script?.count($0, before: silence.middle) } ?? hearings[tongue].count(before: silence.rest, next: silence.next), at: silence.rest) }
+        // With music there is no silence. Then it is where the recogniser was asked to settle its words.
+        words.cuts.append(.init(words.text.split(whereSeparator: \.isWhitespace).count, at: time - quietSince >= limits.pause ? quietSince + limits.pause / 2 : asked?.until ?? time))
         return words
     }
     private var written: Words {
@@ -491,7 +596,7 @@ public struct Turns: Sendable {
         let near = hearings.enumerated().first { $0.offset != tongue && $0.element.sure >= limits.sure && $0.element.sure > mine.sure - limits.lead }?.element.text ?? ""
         let other = mine.again.isEmpty ? near : mine.again
         // A question mark is worth keeping: it says that the sentence is over.
-        return Words(text, other: other.isEmpty || Self.plain(other) == Self.plain(text) && !other.hasSuffix("?") ? nil : other, tongue: tongue, breaks: mine.breaks)
+        return Words(text, other: other.isEmpty || Self.plain(other) == Self.plain(text) && !other.hasSuffix("?") ? nil : other, tongue: tongue, breaks: mine.breaks(silences.map(\.rest)))
     }
 
     /// “.... Open the calculator” and “in.... Open the calculator” are what the second recogniser makes of silence.

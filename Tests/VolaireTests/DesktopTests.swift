@@ -1,9 +1,10 @@
 import Carbon.HIToolbox
 import Testing
 import VolaireAX
+import VolaireVoice
 @testable import Volaire
 
-@MainActor private final class FakeKeys: HotKeyRegistering {
+@MainActor final class FakeKeys: HotKeyRegistering {
     var pressed: ((HotKey) -> Void)?
     /// Refused combinations by label, such as "⌥⇧.".
     var refused: [String: OSStatus] = [:]
@@ -81,6 +82,17 @@ import VolaireAX
         #expect(keys.label(.stop) == "⌥⇧.")
         #expect(keys.label(.summon) == "⌥⇧Space")
         #expect(keys.fallback(.stop) == nil)
+    }
+
+    /// After an update two copies run for a moment.
+    @Test func theOldCopyLetsGoOfEveryShortcut() {
+        let system = FakeKeys(), keys = HotKeys(system: system)
+        keys.pressed = { _ in Issue.record("It still listens") }
+        keys.register()
+        keys.enableAllow(true)
+        keys.letGo()
+        system.pressed?(.summon)
+        #expect(Set(system.calls.suffix(3)) == ["-summon", "-stop", "-allow"] && HotKey.allCases.allSatisfy { !keys.ready($0) })
     }
 
     @Test func allowIsRegisteredOnlyWhileAStepWaits() {

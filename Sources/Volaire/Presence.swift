@@ -241,7 +241,12 @@ final class Presence {
         }
         let below = anchor.y + 18, above = anchor.y - size.height - 18, right = anchor.x + 22, left = anchor.x - size.width - 22, middle = anchor.x - size.width / 2
         let all = [place(right, below), place(right, above), place(left, below), place(left, above), place(middle, below + 24), place(middle, above - 24), place(right + 60, anchor.y - size.height / 2)]
-        return all.first { place in !place.contains(anchor) && !avoiding.contains { $0.intersects(place) } } ?? all.first { !$0.contains(anchor) } ?? all[0]
+        func isFree(_ place: CGRect) -> Bool { !place.contains(anchor) && !avoiding.contains { $0.intersects(place) } }
+        if let place = all.first(where: isFree) { return place }
+        // In a corner, or in the middle of a drawing: past whatever is in the way.
+        let level = anchor.y - size.height / 2
+        let further = avoiding.filter { !$0.isNull }.flatMap { [place($0.maxX + 12, level), place($0.minX - size.width - 12, level), place(middle, $0.maxY + 12), place(middle, $0.minY - size.height - 12)] }
+        return further.filter(isFree).min { gap($0, anchor) < gap($1, anchor) } ?? all.first { !$0.contains(anchor) } ?? all[0]
     }
 }
 

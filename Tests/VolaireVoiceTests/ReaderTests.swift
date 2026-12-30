@@ -220,6 +220,17 @@ private func hear(_ read: String?, _ readSure: Double, _ dictation: String?, _ s
     #expect(end?.what == .paused(Words("Volaire, stop.")) && (end?.at ?? 99) - said < 2.9, "\(said): \(room.heard.suffix(4))")
 }
 
+/// Music leaves no silence between words, so the time without new ones divides them.
+@Test func talkAndAStopOverMusicAreTwoThings() {
+    var room = Room()
+    room.play(3, -30)
+    room.say("And that is why.")
+    room.play(2.6, -30)
+    room.say("Stop.")
+    room.play(6, -30)
+    #expect(room.heard.contains { if case .paused(let words) = $0.what { words.text.hasPrefix("And that is why. ") && words.breaks == [4] } else { false } }, "\(room.heard)")
+}
+
 @Test func whatTheReaderWritesForSilenceIsDropped() {
     var room = Room()
     room.say("Open Spotify.")
@@ -244,6 +255,21 @@ private func hear(_ read: String?, _ readSure: Double, _ dictation: String?, _ s
     #expect(!room.shown.contains { $0.contains("~") })
     let starts = Set(room.windows.map(\.lowerBound)).sorted()
     #expect(starts.count > 1 && starts.contains { $0 > gap - 0.06 && $0 < gap + 0.18 }, "\(gap): \(starts)")
+}
+
+/// The real one dates words up to 0.3 s late, and on a busy Mac it is slow as well. A “stop” only counts after other words because of the pause before it.
+@Test(arguments: [0, 0.3, 0.4], [0.34, 0.6, 1.0]) func aPauseCountsHoweverLateTheReaderIs(_ late: Double, _ silence: Double) {
+    for delay in [0.06, 0.5, 0.9] {
+        var room = Room()
+        room.delay = delay
+        room.play(0.5, -70)
+        room.say("And that is why.")
+        room.said = room.said.map { ReadWord($0.text, from: $0.from + late, to: $0.to + late, sure: $0.sure) }
+        room.play(silence, -70)
+        room.say("Stop.")
+        room.play(4, -70)
+        #expect(room.ended.count == 1 && room.ended[0].text.hasSuffix(" Stop.") && room.ended[0].breaks == [4], "\(late), \(silence), \(delay): \(room.ended), \(room.ended.first?.breaks ?? [])")
+    }
 }
 
 @Test func anAppWithTwoWordsCountsAsTwo() {

@@ -102,7 +102,7 @@ import os
 
     /// a no about the first words, a yes at the end. Each word arrives once and the work starts once.
     @Test(arguments: [false, true]) func anUnsureStartIsHeardInFull(noAtThePause: Bool) async throws {
-        let voice = Voice(defaults: UserDefaults(suiteName: "review-\(UUID().uuidString)")!, othersSound: { OtherSound() }, reader: { nil })
+        let voice = Voice(defaults: Slate(), othersSound: { OtherSound() }, reader: { nil })
         var heard: [String] = [], meant = 0, asked: [String] = []
         voice.heard = { heard.append("\($0)") }
         voice.meant = { meant += 1 }

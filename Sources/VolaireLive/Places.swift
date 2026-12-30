@@ -74,6 +74,8 @@ enum Places {
     private static let calendarPages = ["outlook.live.com/calendar", "outlook.office.com/calendar", "outlook.office365.com/calendar", "outlook.cloud.microsoft/calendar", "app.fastmail.com/calendar"]
     private static let chatPages = ["web.whatsapp.com", "app.slack.com", "discord.com", "web.telegram.org", "messenger.com", "teams.microsoft.com", "teams.live.com",
                                     "teams.cloud.microsoft", "messages.google.com", "chat.google.com", "chatgpt.com", "claude.ai", "gemini.google.com"]
+    /// Pages that somebody made there, such as a quiz. They are no chat.
+    private static let made = ["claude.ai/artifact", "claude.ai/artifacts", "claude.ai/public"]
     private static let socialPages = ["x.com", "twitter.com", "linkedin.com", "instagram.com", "facebook.com", "reddit.com", "tiktok.com", "threads.com", "threads.net", "bsky.app", "strava.com"]
     /// Google's and Coda's forms have the same host as their documents, and they are sent. Notion's calendar and mail are hosts below its own.
     private static let documentPages = ["docs.google.com/document", "docs.google.com/spreadsheets", "docs.google.com/presentation", "notion.so", "app.notion.com", "overleaf.com/project",
@@ -102,7 +104,7 @@ enum Places {
 
     /// Anywhere on these sites, which is only good enough to add a question.
     private static func on(_ target: Target, _ hosts: [String]) -> Bool {
-        guard isBrowser(target.bundle), !target.page.isEmpty else { return false }
+        guard isBrowser(target.bundle), !target.page.isEmpty, !at(target, made) else { return false }
         let host = host(target)
         return hosts.contains { host == $0 || host.hasSuffix("." + $0) }
     }
@@ -121,7 +123,7 @@ enum Places {
     static func isMailApp(_ target: Target) -> Bool { mail.contains(target.bundle) }
     static func isMailPage(_ target: Target) -> Bool { at(target, mailPages) }
     static func isMail(_ target: Target) -> Bool { isMailApp(target) || on(target, mailHosts) || isTitled(target, mailSites) }
-    static func isChat(_ target: Target) -> Bool { chat.contains(target.bundle) || on(target, chatPages) || isTitled(target, chatSites) }
+    static func isChat(_ target: Target) -> Bool { chat.contains(target.bundle) || on(target, chatPages) || !at(target, made) && isTitled(target, chatSites) }
     static func isSocial(_ target: Target) -> Bool { on(target, socialPages) || isTitled(target, socialSites) }
     /// Apps for writing to people, in which the open chat has one name. Zoom, Linear and the assistants are something else.
     static func isMessenger(_ bundle: String) -> Bool { chat.contains(bundle) && !["us.zoom.xos", "com.linear", "com.openai.chat", "com.anthropic.claudefordesktop"].contains(bundle) }

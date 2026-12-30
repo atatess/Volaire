@@ -14,6 +14,8 @@ struct VolaireApp: App {
             Divider()
             Button("Open Workspace", action: desktop.openWorkspace)
             Divider()
+            UpdateMenu(updater: desktop.updater)
+            Divider()
             Button("Quit Volaire") { NSApp.terminate(nil) }
         }
         .commands {
@@ -40,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #if TRIAL
     let desktop = Desktop(studio: Trial.studio, voice: Trial.voice, mind: Trial.mind)
 #else
-    let desktop = Desktop(diary: Diary())
+    let desktop = Desktop(diary: Diary(), updater: Updater())
 #endif
 
     private var older: [NSRunningApplication] = []
@@ -51,18 +53,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationDidFinishLaunching(_ notification: Notification) { desktop.start(after: older) }
     func applicationDidBecomeActive(_ notification: Notification) { desktop.refreshAccess() }
-    func applicationWillTerminate(_ notification: Notification) { desktop.quit() }
+    func applicationWillTerminate(_ notification: Notification) {
+        desktop.quit()
+        desktop.updater?.quit()
+    }
 
     /// Quitting while OpenAI replaces the saved sign-in would lose it.
+    /// And after an update, this copy only goes when the new one runs.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let connection = desktop.studio.connection
-        guard connection.settling else { return .terminateNow }
+        let connection = desktop.studio.connection, updater = desktop.updater, isReplaced = updater?.state == .changing
+        guard connection.settling || isReplaced else { return .terminateNow }
         desktop.stop()
+        if isReplaced {
+            updater?.isLeaving = true
+            desktop.letGo()
+        }
         Task {
+            if isReplaced {
+                await updater?.leave()
+                if let why = updater?.farewell { Self.sayGoodbye(why) }
+            }
             await connection.settle()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    /// No copy of Volaire works any more, so the user has to hear of it from this one.
+    private static func sayGoodbye(_ why: String) {
+        let alert = NSAlert()
+        (alert.messageText, alert.informativeText) = ("Volaire could not be updated", why + ".")
+        alert.addButton(withTitle: "Open the Page")
+        alert.addButton(withTitle: "Quit")
+        NSApp.activate()
+        if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(Updater.page) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

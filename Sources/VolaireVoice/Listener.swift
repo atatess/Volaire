@@ -10,6 +10,8 @@ public protocol Ear: Sendable {
 public protocol Listening: Sendable {
     /// Returns when the sound ends or `close` is called.
     func run() async throws
+    /// What was said up to this time is over, and what has been said since begins anew. It is one of the `cuts` of the words that were reported last.
+    func end(at time: Double) async
     /// Nothing is reported after this.
     func close() async
 }
@@ -172,6 +174,8 @@ public actor Listener: Listening {
         closed = true
         ear.close()
     }
+
+    public func end(at time: Double) { tell(turns.end(at: time)) }
 
     private func wrote(_ written: Written) { tell(turns.wrote(written)) }
 

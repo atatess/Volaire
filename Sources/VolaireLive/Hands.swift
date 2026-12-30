@@ -590,44 +590,65 @@ enum Probe {
         return (area, address, false)
     }
 
-    /// Return in a one-line web field presses a button of the form around it. No app says which one, so any button
-    /// of the page that calls for a yes counts. Empty when there is none, nil when the page could not be read to its end.
-    private static func button(around field: AXUIElement, in page: AXUIElement, _ target: Target) -> String? {
-        let limit = hostTime() + 0.2, kind = target.holding("AXButton")
-        func serious(_ button: AXUIElement) -> String? {
-            [kAXTitleAttribute, kAXDescriptionAttribute].lazy.map { string(button, $0) }.first { !$0.isEmpty && Wording.isSerious($0, kind) }
-        }
-        // Browsers can list all buttons of a page in one answer. The ones behind the field come first.
-        var complete = true
-        for direction in ["AXDirectionNext", "AXDirectionPrevious"] {
-            let query: [String: Any] = ["AXSearchKey": "AXButtonSearchKey", "AXDirection": direction, "AXStartElement": field, "AXResultsLimit": 150,
-                                        "AXImmediateDescendantsOnly": false, "AXVisibleOnly": false]
-            var answer: CFTypeRef?
-            guard AXUIElementCopyParameterizedAttributeValue(page, "AXUIElementsForSearchPredicate" as CFString, query as CFDictionary, &answer) == .success,
-                  let buttons = answer as? [AXUIElement] else { return walk(page, until: limit, serious) }
-            if buttons.count >= 150 { complete = false }
-            for button in buttons {
-                guard hostTime() < limit else { return nil }
-                if let name = serious(button) { return name }
+    /// The button that Return in a web field can press, when it calls for a yes. No app says which one it is, so the names of the
+    /// buttons around the field have to. Empty when there is none, nil when the page could not be read in time.
+    static func button(around field: AXUIElement, in page: AXUIElement, _ target: Target) -> String? {
+        let limit = hostTime() + 0.2, reach = Consequence.reach(target)
+        func read(_ forwards: Bool, _ count: Int) -> (names: [[String]], isWhole: Bool) {
+            let (found, isWhole) = buttons(from: field, in: page, forwards: forwards, count, until: limit)
+            var names: [[String]] = []
+            for button in found {
+                guard hostTime() < limit else { return (names, false) }
+                names.append(self.names(of: button))
             }
+            return (names, isWhole)
         }
-        return complete ? "" : nil
+        // Those in front are only a few, except where money is paid.
+        let before = read(false, reach.before), after = read(true, reach.after)
+        return Consequence.pressed(after.names, before.names, isWhole: after.isWhole && before.isWhole, on: target)
     }
 
-    /// The same for a browser that cannot search.
-    private static func walk(_ page: AXUIElement, until limit: TimeInterval, _ serious: (AXUIElement) -> String?) -> String? {
-        var queue = [page], next = 0
-        while next < queue.count {
-            guard hostTime() < limit else { return nil }
-            let role = string(queue[next], kAXRoleAttribute)
-            if role == "AXButton" {
-                if let name = serious(queue[next]) { return name }
-            } else if !["AXStaticText", "AXImage", "AXLink"].contains(role) {
-                queue += value(queue[next], kAXChildrenAttribute) as? [AXUIElement] ?? []
+    /// The nearest buttons behind or in front of a field, in reading order. `isWhole` means that nothing cut the search short.
+    private static func buttons(from field: AXUIElement, in page: AXUIElement, forwards: Bool, _ count: Int, until limit: TimeInterval) -> (found: [AXUIElement], isWhole: Bool) {
+        // Browsers can list them in one answer.
+        let query: [String: Any] = ["AXSearchKey": "AXButtonSearchKey", "AXDirection": forwards ? "AXDirectionNext" : "AXDirectionPrevious", "AXStartElement": field,
+                                    "AXResultsLimit": count, "AXImmediateDescendantsOnly": false, "AXVisibleOnly": false]
+        var answer: CFTypeRef?
+        if AXUIElementCopyParameterizedAttributeValue(page, "AXUIElementsForSearchPredicate" as CFString, query as CFDictionary, &answer) == .success,
+           let found = answer as? [AXUIElement] { return (found, true) }
+        return climb(from: field, in: page, forwards: forwards, count, until: limit)
+    }
+
+    /// The same for a browser that cannot search: whatever stands beside the field, then beside what holds it, and so on.
+    static func climb(from field: AXUIElement, in page: AXUIElement, forwards: Bool, _ count: Int, until limit: TimeInterval) -> (found: [AXUIElement], isWhole: Bool) {
+        func children(_ element: AXUIElement) -> [AXUIElement] { value(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+        var found: [AXUIElement] = [], node = field
+        while !CFEqual(node, page) {
+            guard hostTime() < limit, let parent = element(node, kAXParentAttribute) else { return (found, false) }
+            let all = children(parent)
+            guard let place = all.firstIndex(where: { CFEqual($0, node) }) else { return (found, false) }
+            // The last of these is looked at next.
+            var open = forwards ? all[(place + 1)...].reversed() : Array(all[..<place])
+            while let next = open.popLast() {
+                guard hostTime() < limit else { return (found, false) }
+                let role = string(next, kAXRoleAttribute)
+                if role == "AXButton" {
+                    found.append(next)
+                    if found.count >= count { return (found, true) }
+                } else if !["AXStaticText", "AXImage", "AXLink"].contains(role) {
+                    open += forwards ? children(next).reversed() : children(next)
+                }
             }
-            next += 1
+            node = parent
         }
-        return ""
+        return (found, true)
+    }
+
+    /// The title and the description of a control, in one question to its app.
+    private static func names(of control: AXUIElement) -> [String] {
+        var answer: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(control, [kAXTitleAttribute, kAXDescriptionAttribute] as CFArray, [], &answer) == .success else { return [] }
+        return (answer as? [AnyObject] ?? []).compactMap { $0 as? String }.filter { !$0.isEmpty }
     }
 
     static func frame(of element: AXUIElement) -> CGRect? {

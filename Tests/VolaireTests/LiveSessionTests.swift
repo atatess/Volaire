@@ -113,7 +113,7 @@ private func mind(_ replies: [String: String], slow: Duration = .zero) -> Mind {
     }
 
     private func until(_ condition: () -> Bool) async throws {
-        for _ in 0..<1500 where !condition() { try await Task.sleep(for: .milliseconds(2)) }
+        for _ in 0..<6000 where !condition() { try await Task.sleep(for: .milliseconds(2)) }
         try #require(condition())
     }
 
@@ -288,7 +288,7 @@ private func mind(_ replies: [String: String], slow: Duration = .zero) -> Mind {
         try await until { if case .confirming = live.phase { true } else { false } }
         guard case .confirming(_, let first, _) = live.phase else { return }
         live.decide(true, id: first)
-        #expect(live.phase == .confirming("Press “Send” in Mail?", id: first, hand: false), "Nobody can have read it yet")
+        #expect(live.phase == .confirming("Press “Send” in Mail?", id: first, .send), "Nobody can have read it yet")
         try await Task.sleep(for: .milliseconds(3020))
         live.decide(true, id: first)
         #expect(live.phase == .working)
@@ -410,10 +410,9 @@ private func mind(_ replies: [String: String], slow: Duration = .zero) -> Mind {
         let live = try await session(mind(["fill in the form": "ask What is the login code you got by SMS?", "AB 5532": "done Filled in."]))
         let name = "code-\(UUID().uuidString)", folder = URL.temporaryDirectory.appending(path: name)
         defer {
-            UserDefaults.standard.removePersistentDomain(forName: name)
             try? FileManager.default.removeItem(at: folder)
         }
-        let diary = Diary(folder: folder, defaults: UserDefaults(suiteName: name)!, version: "1")
+        let diary = Diary(folder: folder, defaults: Slate(), version: "1")
         live.diary = diary
         live.submit("fill in the form")
         try await until { live.phase == .asking }

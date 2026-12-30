@@ -42,7 +42,7 @@ enum Wording {
         // By convention these open a dialog first, and its own button asks.
         if control, text.hasSuffix("…") || text.hasSuffix("...") { return false }
         var content = words(name)
-        guard let first = content.first, let last = content.last else { return false }
+        guard let first = content.first else { return false }
         let whole = " " + content.joined(separator: " ") + " ", plain = whole.trimmingCharacters(in: .whitespaces)
         if harmless.contains(plain) { return false }
         if undoesSettings(content) { return true }
@@ -54,6 +54,13 @@ enum Wording {
         if Places.isChat(target) || Places.callsPeople(target), role != "AXMenuItem", passing(plain) != nil { return true }
         if !typed.isEmpty, posts.contains(plain), !(Places.isDocument(target) && shares.contains(plain)) { return true }
         if !link, takesMoney(name, content, target) { return true }
+        // “Nodes can send messages” is an answer in a quiz. “Your card will be charged - Subscribe” ends with what the button does.
+        // Where people pay, a note belongs to the button: “Siparişi tamamla, 14 gün içinde iade edilebilir”.
+        if control, content.contains(where: isModal) {
+            let parts = clauses(name), isSentence = states(content)
+            if isSentence || parts.count > 1 && states(words(parts[0])), parts.dropFirst().contains(where: { isSerious($0, target, typed: typed) }) { return true }
+            if isSentence, !(Places.handlesMoney(target) && (phrases + payments).contains(where: whole.contains)) { return false }
+        }
 
         // A long name is a sentence or a headline, such as a search result about deleting files.
         // A real button says what it does in its first words, or that it takes money.
@@ -61,13 +68,74 @@ enum Wording {
         if content.count > limit {
             if content.count <= 14, control || link, payments.contains(where: whole.contains) { return true }
             guard control else { return false }
-            content = Array(content.prefix(3))
+            return orders(name, content).contains { isDeed($0, target) }
         }
+        // “Run-time nodes” runs nothing.
+        if control, isJoined(name), !verbs.contains(first) { content.removeFirst() }
+        return isDeed(content, target)
+    }
+
+    /// The parts of a long name that can say what pressing it does: its first words, and what follows an “and”. “Yes, I want to delete my account and
+    /// everything in it” orders something. “The system shall send an e-mail after each order.” is an answer in a quiz.
+    /// Other languages put the verb behind what it is about, and have a form of it that only orders: “Hesabımı sil ve …”, “Konto löschen und …”.
+    private static func orders(_ name: String, _ content: [String]) -> [[String]] {
+        let words = Array(content.drop(while: openers.contains)), isEnd = words.count > 1 && !["zu", "te"].contains(words[words.count - 2]), start = isJoined(name) && words.count == content.count ? 1 : 0
+        func part(_ place: Int) -> [String] { Array(words.dropFirst(place).prefix(3)) }
+        func begins(_ part: [String], _ lists: [Set<String>]) -> Bool {
+            let shown = " " + part.joined(separator: " ") + " "
+            return part.first.map { first in lists.contains { $0.contains(first) } } == true || phrases.contains(where: shown.hasPrefix)
+        }
+        // A sentence can end with such a word too, but then with a full stop behind it.
+        let isSentence = name.trimmingCharacters(in: .whitespaces).hasSuffix(".")
+        return [part(start)].filter { begins($0, [verbs, overwrites, fronts, nouns, endings]) }
+            + (words.count > 2 && joins.contains(words[1]) ? [part(2)].filter { begins($0, [verbs, overwrites]) } : [])
+            + (words.filter { !openers.contains($0) }.prefix(3) + (isSentence || !isEnd ? [] : words.suffix(1))).filter { abroad.contains($0) || endings.contains($0) }.map { [$0] }
+    }
+    /// It says what somebody can or must do, and orders nothing: “Users can delete their posts”, “Ein Prozess kann eine Nachricht senden”, “Müşteri siparişi iptal
+    /// edebilir”. But “I understand that this will delete everything” and “You can pay now” are what a button says.
+    private static func states(_ content: [String]) -> Bool {
+        func holds(_ words: ArraySlice<String>, _ phrases: [String]) -> Bool { let shown = " " + words.joined(separator: " ") + " "; return phrases.contains(where: shown.contains) }
+        guard let first = content.first, !openers.contains(first), !holds(content[...], links), !content.contains(where: atOnce.contains) else { return false }
+        // Turkish says it at the end of the last word, and what it is about stands in front of that.
+        let isTurkish = content.last?.contains(#/.(ebilir|abilir|meli|mali)(dir|ler|lar)?$/#) == true
+        guard let place = content.firstIndex(where: modal.contains) ?? (isTurkish ? content.count - 1 : nil), place > 0 else { return false }
+        let before = content[..<place]
+        return !before.contains { word in [verbs, overwrites, fronts, nouns, endings, alone].contains { $0.contains(word) } }
+            && (isTurkish ? before.allSatisfy { !["et", "yap", "ver", "ol", "al", "tamamla", "kapat", "dondur", "baslat", "bitir"].contains($0) } : !holds(before, phrases + payments)) && !(address.contains(first) && holds(content[...], phrases + payments))
+    }
+    /// “Data will be lost”, “erase disk”. Behind a comma or nothing at all only paying begins anew, as in “Fees may apply Pay $20”, but not in “Users can search, buy goods, and
+    /// leave reviews”, “Customers can pay with Apple Pay”, “The customer can Place Order” or “Items must be sorted, order matters”.
+    private static func clauses(_ name: String) -> [String] {
+        (name.ranges(of: ", ").count > 1 ? name : name.replacing(#/,\s+(?=(?!(?i:pay\sattention|purchase\s(?:orders?|power))\b)(?i:pay|buy|place|order\s(?:now|anyway|today|my|your)|purchase|subscribe|donate|check\s?out|complete|(?:confirm|submit|send)\s(?:my\s|your\s|the\s)?(?:order|payment|purchase|booking|money))\b(?!.*(?i:,|\band\b|\bor\b)))/#, with: "; "))
+            .replacing(#/((?:^|\s)[a-z0-9][^\s,]*)\s+((?:Pay|Buy|Place|Purchase|Subscribe|Donate|Check\s?out|Complete|(?:Confirm|Submit|Send)\s(?i:my\s|your\s|the\s)?(?i:order|payment|purchase|booking|money))\b)/#) { joined.contains(fold(String($0.1))) ? String($0.0) : "\($0.1); \($0.2)" }
+            .split(separator: #/\s-\s|\s*[–—;]\s*|[:.!?]\s|\n/#).map(String.init)
+    }
+    private static func isModal(_ word: String) -> Bool { modal.contains(word) || word.contains("bilir") || word.contains("meli") || word.contains("mali") }
+    /// “Able to Pay Online” goes on.
+    private static let joined = modal.union(["to", "and", "or"])
+    private static let links = inside(byLink)
+    private static let atOnce = folded("now jetzt sofort şimdi hemen ahora maintenant adesso")
+    private static let address = folded("you sie du siz")
+    private static let modal = folded("""
+        can cannot can't could may might must should will would shall kann können könnte könnten muss müssen musste müsste soll sollen sollte sollten darf dürfen wird werden würde würden
+        allows lets enables requires supports provides ensures permits
+        peut peuvent doit doivent puede pueden debe deben pode podem deve devem può possono devono kan kunnen moet moeten mag mogen zal zullen
+        """)
+    /// The first word goes on behind a hyphen, in a name of several words. “send-message” is only how some pages write “Send message”.
+    private static func isJoined(_ name: String) -> Bool {
+        let text = fold(name)
+        guard text.contains(where: \.isWhitespace), let end = text.firstIndex(where: { !$0.isLetter }), end > text.startIndex else { return false }
+        return "-‐‑".contains(text[end]) && text[text.index(after: end)...].first?.isLetter == true
+    }
+
+    /// Whether these words, only a few, name something that calls for a yes.
+    private static func isDeed(_ content: [String], _ target: Target) -> Bool {
+        guard let first = content.first, let last = content.last else { return false }
+        let link = target.role == "AXLink", shown = " " + content.joined(separator: " ") + " "
         if questions.contains(first) { return false }
         if link, content.count > 3 {
-            return payments.contains(where: whole.contains) || [first, last].contains { verbs.contains($0) && !browsing.contains($0) }
+            return payments.contains(where: shown.contains) || [first, last].contains { verbs.contains($0) && !browsing.contains($0) }
         }
-        let shown = " " + content.joined(separator: " ") + " "
         if phrases.contains(where: shown.contains) { return true }
         // Overwriting a file is asked about in a sheet. Replacing words can be undone.
         if overwrites.contains(first), target.sheet || target.bundle == "com.apple.finder" { return true }
@@ -387,14 +455,65 @@ enum Wording {
 
     private static func set(_ text: String) -> Set<String> { Set(text.split { $0 == "|" || $0.isNewline }.map { plain(String($0)) }) }
     private static func inside(_ text: String) -> [String] { text.split { $0 == "|" || $0.isNewline }.map { " " + plain(String($0)) + " " } }
+    private static func folded(_ text: String) -> Set<String> { Set(text.split(whereSeparator: \.isWhitespace).map { fold(String($0)) }) }
+
+    /// What a long name can say before its verb.
+    private static let openers = folded("""
+        yes ok okay i i'm we understand agree want would like to please permanently now immediately just really continue proceed and click tap press here
+        also bulk hereby will do go ahead quickly finally instantly automatically hier ich wir hiermit
+        evet tamam kalıcı olarak hemen şimdi ja jetzt kostenpflichtig zahlungspflichtig verbindlich sofort endgültig sí oui quiero deseo je veux voglio desidero quero
+        """)
+    private static let joins = folded("and & then ve und y et e")
+
+    /// The whole name of a button that ends a form or a search, and does no more than that.
+    static func finishes(_ name: String) -> Bool { ends.contains(plain(name)) }
+    private static let ends = set("""
+        search|go|find|look up|filter|next|next question|continue|ok|okay|done|check|check answer|check answers|check my answer
+        show answer|show answers|reveal|reveal answer|show result|show results|show solution|see results|start|begin|enter|calculate|play|guess|try|try again|retry
+        ara|bul|git|filtrele|ileri|sonraki|sonraki soru|devam|devam et|tamam|bitti|kontrol et|cevabı kontrol et|cevabı göster
+        sonucu göster|sonuçları göster|başla|başlat|hesapla|dene|tekrar dene
+        suchen|finden|filtern|weiter|nächste|nächste frage|fertig|prüfen|antwort prüfen|antwort anzeigen|lösung anzeigen|starten|berechnen
+        buscar|ir|filtrar|siguiente|continuar|listo|comprobar|empezar|calcular
+        rechercher|suivant|continuer|terminé|vérifier|commencer|calculer|cerca|avanti|continua|fine|verifica
+        """)
+    /// The same for one that can also be a small part of a larger form: “Add” in front of “Submit application”, “Log in” beside “Post comment”.
+    static func helps(_ name: String) -> Bool {
+        let content = words(name)
+        if aids.contains(content.joined(separator: " ")) { return true }
+        // “Add task” is one too, but not “Add photo”, which stands beside “Send” in a message.
+        guard (2...4).contains(content.count), let first = content.first, let last = content.last else { return false }
+        return makes.contains(first) && content.dropFirst().allSatisfy(made.contains) || makes.contains(last) && content.dropLast().allSatisfy(made.contains)
+    }
+    private static let makes = folded("add create new ekle oluştur yeni hinzufügen erstellen neue neuer neues")
+    private static let made = folded("""
+        an new another one task tasks todo to do item entry card flashcard note row column line word step question answer option tag label subtask section folder list
+        bir yeni görev madde öğe not kart satır sütun kelime adım soru cevap seçenek etiket bölüm klasör liste neue neuen neues aufgabe eintrag notiz karte zeile spalte wort schritt frage antwort liste ordner
+        """)
+    private static let aids = set("""
+        add|update|rename|create|generate|convert|translate|log in|login|sign in|sign up|register|join
+        ekle|güncelle|yeniden adlandır|oluştur|çevir|giriş|giriş yap|oturum aç|kayıt ol|üye ol
+        hinzufügen|aktualisieren|umbenennen|erstellen|übersetzen|anmelden|einloggen|registrieren
+        añadir|actualizar|crear|iniciar sesión|entrar|ajouter|créer|se connecter|connexion|aggiungi|crea|accedi
+        """)
+    static func subscribes(_ name: String) -> Bool { ["subscribe", "abone ol", "abonnieren", "suscribirse", "s'abonner", "iscriviti"].contains(plain(name)) }
+    /// One that keeps a text that is meant to be sent later.
+    static func drafts(_ name: String) -> Bool { ["save draft", "save as draft", "taslagi kaydet", "taslak olarak kaydet", "entwurf speichern", "guardar borrador", "enregistrer le brouillon", "salva bozza"].contains(plain(name)) }
+    /// The same for one that keeps what was written, and can stand beside one that sends it.
+    static func saves(_ name: String) -> Bool { keeps.contains(plain(name)) }
+    private static let keeps = set("""
+        save|save changes|kaydet|değişiklikleri kaydet|speichern|sichern|änderungen speichern|guardar|guardar cambios|enregistrer|salva
+        """)
+
     private static let filler: Set<String> = ["the", "a", "my", "your", "our", "this", "button", "icon", "dugmesi", "butonu"]
     private static let questions: Set<String> = ["how", "why", "when", "what", "where", "can", "should", "about", "nasil", "neden", "wie", "como"]
 
     /// These count wherever they stand in a short name.
-    private static let verbs = Set("""
+    private static let verbs = folded("""
         send resend delete erase pay buy subscribe unsubscribe submit publish unpublish repost tweet retweet withdraw donate
         uninstall deploy redeploy authorize authorise unfriend confirm approve sell wipe revoke dial discard overwrite unshare
         destroy purge terminate deactivate
+        """).union(abroad)
+    private static let abroad = folded("""
         yetkilendir autorisieren autorizar autorizza
         gönder sil öde imzala engelle çalıştır yayınla yayımla onayla tweetle boşalt bağışla yolla onaylıyorum
         senden absenden abschicken löschen bezahlen zahlen kaufen veröffentlichen überweisen bestätigen leeren abonnieren
@@ -404,7 +523,7 @@ enum Wording {
         excluir apagar finalizar assinar verzenden versturen verwijderen betalen kopen plaatsen bevestigen
         stornieren einreichen donar résilier
         отправить удалить оплатить купить опубликовать подтвердить заказать перевести
-        """.split(whereSeparator: \.isWhitespace).map { fold(String($0)) })
+        """)
 
     /// On a link these usually lead to a page.
     private static let browsing = set("buy|sell|donate|pay|subscribe|approve|deploy|kaufen|abonnieren|bezahlen|comprar|pagar|suscribirse|acheter|payer|s'abonner|compra|acquista|paga|kopen|betalen|купить|оплатить")
@@ -448,7 +567,7 @@ enum Wording {
     private static let phrases = inside("""
         place order|place your order|place bid|order now|pay now|complete order|complete purchase|complete booking|complete reservation|complete payment|finish booking
         book now|reserve now|purchase now|capture payment|start trial|start free trial|start subscription
-        cancel subscription|cancel order|cancel booking|cancel reservation|cancel membership|cancel plan|end subscription
+        cancel subscription|cancel order|cancel booking|cancel reservation|cancel membership|cancel plan|end subscription|end membership|end plan
         don't save|empty bin|empty trash|move to bin|move to trash|factory reset|reset all|reset settings|reset password|log out of all
         close account|remove account|remove user|remove member|remove access|remove device|remove friend|remove collaborator|remove app
         clear history|clear data|clear browsing data|clear all data|clear website data|clear cookies
@@ -465,7 +584,7 @@ enum Wording {
         clear chat|clear conversation|leave team|remove from channel|remove from group|end meeting for all|disable account|report spam|\(byLink)
         share with everyone|share screen|post again|post comment|post reply|post answer|accept terms|start debugging
         voice call|video call|audio call|start call|request ride|request uber|complete checkout|upgrade now|renew now|top up|add funds|wire money
-        sipariş ver|satın al|ödeme yap|ödemeyi tamamla|çöpe at|çöp sepetine taşı|çöp sepeti'ne taşı|çöpe taşı|kaydetme|abone ol|hesabı kapat|rezervasyon yap|rezervasyonu tamamla
+        sipariş ver|emri ver|emrini ver|satın al|ödeme yap|ödemeyi tamamla|çöpe at|çöp sepetine taşı|çöp sepeti'ne taşı|çöpe taşı|kaydetme|abone ol|hesabı kapat|hesabımı kapat|kartı iptal|kartımı iptal|rezervasyon yap|rezervasyonu tamamla
         siparişi tamamla|alışverişi tamamla|satın almayı tamamla|satın almayı bitir|satın alma işlemini|satın alımı|finish purchase|finish order|finish payment|kauf abschließen|bestellung abschließen|başvuruyu tamamla|havale yap|eft yap|transfer yap|iade et|teklif ver|davet gönder|vazgeç ve sil|kabul et ve
         save permissions|save collaborator permissions|collaborator permissions|save sharing|izinleri kaydet|paylaşımı kaydet
         aboneliği iptal|siparişi iptal|rezervasyonu iptal|üyeliği iptal|izin ver|erişim ver|herkese açık yap|sahibi yap|paylaşımı durdur|gönderiyi zamanla
@@ -481,7 +600,7 @@ enum Wording {
 
     /// In a long name these are enough.
     private static let payments = inside("""
-        pay now|and pay|to pay|pay the|pay with|place order|place your order|and buy|buy now|and subscribe|complete purchase|satın al|ödeme yap|öde ve
+        pay|place order|place your order|and buy|buy now|and subscribe|complete purchase|satın al|ödeme yap|öde ve
         """)
 
     /// What sends the words typed into a box.

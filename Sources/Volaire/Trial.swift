@@ -331,7 +331,7 @@ enum Trial {
         voice.expect = { live.expectWords() }
         voice.look = { live.look(at: $0, sound: $1, before: $2, isWhole: $3) }
         voice.judge = { log("asks", $0.text); return live.isAimed($0, sound: $1, before: $2) }
-        live.hasCompany = { voice.hasCompany }
+        live.room = { voice.room }
         live.changed = { on in
             log("works", "\(on)")
             if on { return voice.stay() }

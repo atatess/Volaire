@@ -66,7 +66,7 @@ struct MandateTests {
         #expect(Consequence.judge(.press(Chord("delete", [.command, .option])), on: finder).matter == .erase)
         #expect(Consequence.judge(.press(Chord("v", [.command])), on: terminal).matter == .run)
         #expect(Consequence.judge(try Step.parse("drag 1,1 5,5"), on: finder, landing: terminal).matter == .run)
-        #expect(Matter.erase.needsHand && Matter.run.needsHand)
+        #expect(Matter.erase.isGrave && Matter.run.isGrave)
     }
 
     @Test func nothingElseIsEverSpared() throws {

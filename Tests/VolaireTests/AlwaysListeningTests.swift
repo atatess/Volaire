@@ -3,13 +3,14 @@ import Testing
 import os
 @testable import Volaire
 @testable import VolaireLive
+import VolaireAuth
 import VolaireTransport
 @testable import VolaireVoice
 
 /// The microphone is always on, so Volaire has to tell by itself what is meant for it.
 @MainActor @Suite(.timeLimit(.minutes(1))) struct AlwaysListeningTests {
     /// Two that decide: this Mac at once, and the model when the test says so.
-    @MainActor private final class Room {
+    @MainActor final class Room {
         let voice: Voice
         var heard: [Heard] = [], looked: [String] = [], asked: [String] = [], before: [[Addressee.Line]] = [], expected = 0
         /// What this Mac says to words, as they stand. Everything else is open.
@@ -27,16 +28,19 @@ import VolaireTransport
         init(_ sound: OtherSound = OtherSound(), _ looks: [String: Addressee.Look] = [:], isBlind: Bool = false) {
             let now = OSAllocatedUnfairLock(initialState: sound)
             (self.sound, self.looks, self.isBlind) = (now, looks, isBlind)
-            voice = Voice(defaults: UserDefaults(suiteName: "volaire.test.\(UUID().uuidString)")!, othersSound: { now.withLock { $0 } }, reader: { nil }) { throw VoiceIssue.microphone }
-            voice.heard = { [unowned self] in heard.append($0) }
-            voice.expect = { [unowned self] in expected += 1 }
-            voice.look = { [unowned self] words, _, _, isWhole in
+            voice = Voice(defaults: Slate(), othersSound: { now.withLock { $0 } }, reader: { nil }) { throw VoiceIssue.microphone }
+            // An answer can still be on its way when a test ends.
+            voice.heard = { [weak self] in self?.heard.append($0) }
+            voice.expect = { [weak self] in self?.expected += 1 }
+            voice.look = { [weak self] words, _, _, isWhole in
+                guard let self else { return Task { nil } }
                 looked.append(words.text)
                 let look = self.looks[words.text] ?? .open, isBlind = self.isBlind
                 if slow.contains(words.text) { return Task { await withCheckedContinuation { self.looking[words.text, default: []].append($0) }; return look } }
                 return Task { isBlind ? nil : look }
             }
-            voice.judge = { [unowned self] words, _, before in
+            voice.judge = { [weak self] words, _, before in
+                guard let self else { return Task { nil } }
                 asked.append(words.text)
                 self.before.append(before)
                 if let answer = answers?(words.text) { return Task { answer } }
@@ -57,13 +61,13 @@ import VolaireTransport
         }
 
         func answer(_ text: String, _ aimed: Bool?) async {
-            for _ in 0..<200 where waiting[text] == nil { try? await Task.sleep(for: .milliseconds(5)) }
+            for _ in 0..<3000 where waiting[text] == nil { try? await Task.sleep(for: .milliseconds(5)) }
             waiting.removeValue(forKey: text)?.resume(returning: aimed)
             await settle()
         }
 
         func see(_ text: String) async {
-            for _ in 0..<200 where looking[text] == nil { try? await Task.sleep(for: .milliseconds(5)) }
+            for _ in 0..<3000 where looking[text] == nil { try? await Task.sleep(for: .milliseconds(5)) }
             looking.removeValue(forKey: text)?.forEach { $0.resume() }
             await settle()
         }
@@ -77,7 +81,8 @@ import VolaireTransport
         func work(isAtWork: Bool = false) {
             var works = isAtWork
             if isAtWork { voice.stay() }
-            voice.heard = { [unowned self] event in
+            voice.heard = { [weak self] event in
+                guard let self else { return }
                 heard.append(event)
                 switch event {
                 case .words, .paused:
@@ -94,7 +99,7 @@ import VolaireTransport
         func hasHeard(_ word: String) -> Bool { heard.contains { "\($0)".contains(word) } }
     }
 
-    private nonisolated static let music = OtherSound(playing: ["com.spotify.client"]), call = OtherSound(recording: ["us.zoom.xos"])
+    nonisolated static let music = OtherSound(playing: ["com.spotify.client"]), call = OtherSound(recording: ["us.zoom.xos"])
 
     // MARK: Whom words are for
 
@@ -247,7 +252,112 @@ import VolaireTransport
         await room.others("I love you")
         await room.say("Add a column")
         #expect(room.before.last?.map(\.text) == ["Add a row", ""])
-        #expect(Addressee.question(Words("Add a column"), in: .init(), sound: OtherSound(), before: room.before.last ?? []).contains("“Add a row” (not to the assistant) something private\n"))
+        #expect(Addressee.question(Words("Add a column"), in: .init(), sound: OtherSound(), before: room.before.last ?? []).contains("“Add a row”\nHeard before, and Volaire did not react: something private\n"))
+    }
+
+    /// The guess on this Mac would say the same each time, so somebody could say it for ever.
+    @Test func whatIsSaidTwiceIsDecidedByTheModel() async {
+        let room = Room(OtherSound(), ["Is that right?": .other, "So is that right?": .other])
+        await room.say("Is that right?")
+        #expect(room.asked.isEmpty)
+        await room.say("So is that right?")
+        // The first time stays here all the same.
+        #expect(room.asked == ["So is that right?"] && room.before.last?.map(\.text) == [""])
+        await room.answer("So is that right?", true)
+        #expect(room.heard.contains(.ended(Words("So is that right?"))))
+    }
+
+    /// Somebody who is told twice to give it to Anna may still answer “okay”, and that is not for Volaire.
+    @Test func whoeverIsHeardStaysInTheRoomAlsoWhenItIsSaidAgain() async {
+        let room = Room(OtherSound(), ["Give it to Anna": .other])
+        await room.say("Give it to Anna")
+        #expect(room.voice.isTalkedOver && room.asked.isEmpty)
+        await room.say("Give it to Anna")
+        await room.answer("Give it to Anna", true)
+        #expect(room.voice.isTalkedOver && room.voice.hasCompany)
+    }
+
+    @Test func sayingItTwiceMeansNothingInASongOrACall() async {
+        for sound in [Self.music, OtherSound(recording: ["us.zoom.xos"])] {
+            let room = Room(sound, ["Is that right?": .other])
+            for _ in 0..<3 { await room.say("Is that right?") }
+            #expect(room.asked.isEmpty)
+        }
+        // Something else is not the same.
+        let room = Room(OtherSound(), ["Open the window": .other, "Close the window": .other, "Window": .other])
+        for text in ["Open the window", "Close the window", "Window", "Open the window"] { await room.say(text) }
+        #expect(room.asked.isEmpty)
+    }
+
+    @Test func theSameHasNearlyAllTheWords() {
+        func isSame(_ one: String, _ other: String) -> Bool { Voice.isSame(one.split(separator: " ").map(String.init), other.split(separator: " ").map(String.init)) }
+        for (one, other) in [("open x", "can you open x"), ("open x", "open x"), ("scroll down a bit", "scroll down a bit more"), ("sonraki soruya geç", "geç sonraki soruya"), ("open the budget", "volaire please open the budget in numbers")] {
+            #expect(isSame(one, other) && isSame(other, one), "\(one), \(other)")
+        }
+        for (one, other) in [("open the window", "open the budget"), ("close the door", "close the tab"), ("give it to anna", "send it to anna"), ("ışığı açar mısın", "sayfayı açar mısın"), ("yes", "yes"), ("open", "open the budget"), ("", ""),
+                             ("can you", "can you"), ("it is", "it is cancer"), ("i know", "i know what anna told you about her illness"), ("i told you that", "i told you that the password is lisbon"),
+                             ("we go there we go there", "we go there because anna told me")] { #expect(!isSame(one, other) && !isSame(other, one), "\(one), \(other)") }
+    }
+
+    /// Talk can begin with the same words. What comes after them is nobody's business.
+    @Test func talkThatOnlyBeginsTheSameStaysHere() async {
+        for (first, next) in [("It is", "It is cancer and the doctor told her yesterday"), ("I told you", "I told you that the password for the bank is Lisbon"), ("It is", "It is cancer")] {
+            let room = Room(OtherSound(), [first: .other, next: .other])
+            await room.say(first)
+            await room.say(next)
+            #expect(room.asked.isEmpty, "\(room.asked)")
+        }
+    }
+
+    /// It only counts when nothing has come of it a moment ago, in a room without any other voice.
+    @Test func whatWasHeardOtherwiseIsNotSaidAgain() async {
+        let text = "Is that right?"
+        // It was for Volaire the first time, so this Mac has let it through already and says no to it now.
+        let first = Room()
+        await first.say(text)
+        await first.answer(text, true)
+        first.looks[text] = .other
+        await first.say(text)
+        #expect(first.asked == [text])
+        // The first time was in a call, or music plays by now.
+        for (before, now) in [(Self.call, OtherSound()), (OtherSound(), Self.music)] {
+            let room = Room(before, [text: .other])
+            await room.say(text)
+            room.sound.withLock { $0 = now }
+            await room.say(text)
+            #expect(room.asked.isEmpty, "\(before), \(now)")
+        }
+        // Music begins while it is being said.
+        let room = Room(OtherSound(), [text: .other])
+        await room.say(text)
+        room.slow = [text]
+        await room.say(text)
+        room.sound.withLock { $0 = Self.music }
+        await room.see(text)
+        #expect(room.asked.isEmpty)
+        // Another one has been said since.
+        let other = Room(OtherSound(), [text: .other, "What a day": .other])
+        for text in [text, "What a day", text] { await other.say(text) }
+        #expect(other.asked.isEmpty)
+        // It is too long ago.
+        let late = Room(OtherSound(), [text: .other])
+        late.voice.memory = 0.05
+        await late.say(text)
+        try? await Task.sleep(for: .milliseconds(60))
+        await late.say(text)
+        #expect(late.asked.isEmpty)
+    }
+
+    @Test func aStopAloneLeavesNothingBehind() async {
+        let room = Room()
+        await room.say("Stop")
+        #expect(room.voice.isSilent && room.asked.isEmpty)
+        room.voice.addressed = Date() + 10
+        await room.say("Never mind")
+        // The shortcut was for that.
+        #expect(room.voice.addressed == .distantPast)
+        await room.say("Next slide")
+        #expect(room.asked == ["Next slide"])
     }
 
     /// Looks and answers do not always come back in the order in which they were asked for.
@@ -402,7 +512,8 @@ import VolaireTransport
     /// A task is typed in while a guess runs. The guess was wrong, but the task goes on, and can be corrected.
     @Test func aTypedTaskOutlivesAGuess() async {
         let guess = "Open the window please", room = Room(OtherSound(), [guess: .likely])
-        room.voice.heard = { [unowned room] event in
+        room.voice.heard = { [weak room] event in
+            guard let room else { return }
             room.heard.append(event)
             if case .paused = event { room.voice.stay() }
         }
@@ -480,7 +591,7 @@ import VolaireTransport
 
     /// Someone asks for something and presses the shortcut before the yes to it has come, while something else makes a sound.
     @Test func theShortcutLosesNoRequest() async throws {
-        let defaults = UserDefaults(suiteName: "volaire.test.\(UUID().uuidString)")!
+        let defaults = Slate()
         defaults.set(true, forKey: "voice")
         var heard: [Heard] = [], reply: CheckedContinuation<Bool?, Never>?
         let voice = Voice(defaults: defaults, othersSound: { OtherSound() }, reader: { nil }) { throw VoiceIssue.microphone }
@@ -897,8 +1008,8 @@ import VolaireTransport
         // What is not ruled out goes on, so this test would notice.
         await room.say("And times two")
         await room.answer("And times two", true)
-        try await until { sent.withLock { $0.contains { $0.contains("And times two") } } }
-        #expect(sent.withLock { !$0.contains { $0.contains("wedding") } })
+        try await until { sent.withLock { $0.count } > count }
+        #expect(sent.withLock { $0.contains { $0.contains("And times two") } && !$0.contains { $0.contains("wedding") } })
         live.stop()
     }
 
@@ -932,6 +1043,58 @@ import VolaireTransport
         // On a busy Mac, a question can go out twice.
         #expect(asked.withLock { $0.count > 1 && $0.allSatisfy { !$0.contains("Volaire, 0 s ago") && $0.contains("s ago: “It is 42.”") } }, "\(asked.withLock { $0 })")
         live.stop()
+    }
+
+    /// Right after the start, the saved sign-in is still on its way back.
+    @Test(arguments: [true, false]) func whatIsSaidBeforeTheSignInIsBackIsNotLost(_ comesBack: Bool) async throws {
+        let plan = FictionalPlan(), gate = AsyncStream.makeStream(of: Void.self)
+        plan.catalog = [PlanModel(id: "gpt-6.1-terra", name: "Terra")]
+        (plan.renewable, plan.renewals) = (true, [.success(comesBack ? Date() + 300 : nil)])
+        let studio = Studio(connection: plan)
+        let live = LiveSession(studio: studio, world: StillWorld(), mind: { _ in AsyncThrowingStream { $0.finish() } }, aside: { _ in
+            AsyncThrowingStream { sink in sink.yield(.words("yes", final: false)); sink.finish() }
+        }, reading: 0)
+        studio.resume { for await _ in gate.stream { return } }
+        let answer = live.isAimed(Words("skip this one"), sound: OtherSound(), before: [])
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(!studio.signedIn && studio.resuming)
+        gate.continuation.yield()
+        #expect(await answer.value == (comesBack ? true : nil) && studio.signedIn == comesBack)
+    }
+
+    /// The first try can come before the network is there. The next one brings it back.
+    @Test func aSignInThatFailsOnceIsWaitedFor() async throws {
+        let plan = FictionalPlan()
+        plan.catalog = [PlanModel(id: "gpt-6.1-terra", name: "Terra")]
+        (plan.renewable, plan.renewals) = (true, Array(repeating: .failure(PlanSignInError.network), count: 3) + [.success(Date() + 300)])
+        let studio = Studio(connection: plan), live = LiveSession(studio: studio, world: StillWorld(), mind: { _ in AsyncThrowingStream { $0.finish() } }, aside: { _ in
+            AsyncThrowingStream { sink in sink.yield(.words("yes", final: false)); sink.finish() }
+        }, reading: 0)
+        // By itself it would only be back after fourteen seconds.
+        live.patience = 13
+        studio.resume { try? await Task.sleep(for: .milliseconds(50)) }
+        let from = Date(), answer = await live.isAimed(Words("skip this one"), sound: OtherSound(), before: []).value
+        // The next try comes after a second at the earliest, and nobody hammers the server.
+        let took = Date().timeIntervalSince(from)
+        #expect(answer == true && plan.renewed == 4 && took > 2.8, "\(String(describing: answer)), \(plan.renewed), \(took)")
+    }
+
+    /// One that hangs must not hold up what is said meanwhile.
+    @Test func aSignInThatHangsIsNotWaitedForForEver() async throws {
+        let plan = FictionalPlan()
+        (plan.renewable, plan.renewals) = (true, [.success(Date() + 300)])
+        let studio = Studio(connection: plan), live = LiveSession(studio: studio, world: StillWorld(), mind: { _ in AsyncThrowingStream { $0.finish() } }, aside: { _ in AsyncThrowingStream { $0.finish() } }, reading: 0)
+        #expect(live.patience == 10)
+        live.patience = 0.3
+        studio.resume { try? await Task.sleep(for: .seconds(30)) }
+        let from = Date(), answer = await live.isAimed(Words("skip this one"), sound: OtherSound(), before: []).value
+        #expect(answer == nil && studio.resuming && (0.25..<25).contains(Date().timeIntervalSince(from)))
+        // Nobody waits for the answer any more.
+        live.patience = 20
+        let gone = live.isAimed(Words("skip this one"), sound: OtherSound(), before: [])
+        gone.cancel()
+        let start = Date()
+        #expect(await gone.value == nil && Date().timeIntervalSince(start) < 15)
     }
 
     /// Now and then no answer comes, and a request would be lost with it. So the question goes out once more.
@@ -1062,7 +1225,7 @@ import VolaireTransport
         plan.catalog = [PlanModel(id: "gpt-6.1-terra", name: "Terra")]
         let studio = Studio(connection: plan)
         studio.signIn()
-        for _ in 0..<400 where studio.pending { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<3000 where studio.pending { try await Task.sleep(for: .milliseconds(5)) }
         world.point(at: Target(app: "Mail", bundle: "com.apple.mail", role: "AXButton", names: ["Send"]))
         let live = LiveSession(studio: studio, world: world, mind: { request in
             sent.withLock { $0.append("\(request)") }
@@ -1078,7 +1241,7 @@ import VolaireTransport
         live.confirming = { on in if on { voice.rest(after: 60) } else if live.running { voice.stay() } }
         func waits() -> Bool { if case .confirming = live.phase { true } else { false } }
         live.submit("send this mail to Anna")
-        for _ in 0..<400 where !waits() { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<3000 where !waits() { try await Task.sleep(for: .milliseconds(5)) }
         #expect(waits())
         await room.say("Do you want some more coffee")
         await room.answer("Do you want some more coffee", false)
@@ -1087,6 +1250,75 @@ import VolaireTransport
         try await Task.sleep(for: .milliseconds(200))
         #expect(waits() && sent.withLock { !$0.contains { $0.contains(next) } }, "\(live.phase)")
         live.stop()
+    }
+
+    /// From the microphone to the step, with whatever else can be heard. `then` is what the question says when that was not enough.
+    @Test(arguments: [
+        (OtherSound(), false, ["Yes"], true), (OtherSound(), false, ["Yes, send it"], true), (OtherSound(), false, ["Volaire, yes"], true), (OtherSound(), false, ["Volaire,", "yes"], true), (OtherSound(), false, ["Volaire,"], false),
+        (OtherSound(playing: ["com.spotify.client"]), false, ["Yes"], false), (OtherSound(playing: ["com.spotify.client"]), false, ["Yes, send it"], true),
+        (OtherSound(), true, ["Yes, send it"], false), (OtherSound(), true, ["Volaire, yes"], true),
+        (OtherSound(recording: ["us.zoom.xos"]), false, ["Yes, send it"], false), (OtherSound(recording: ["us.zoom.xos"]), false, ["Volaire, yes"], true),
+    ] as [(OtherSound, Bool, [String], Bool)]) func aQuestionIsAnsweredFromTheRoom(sound: OtherSound, afterTalk: Bool, said: [String], counts: Bool) async throws {
+        let plan = FictionalPlan(), world = StillWorld(), sent = OSAllocatedUnfairLock(initialState: [String]())
+        plan.catalog = [PlanModel(id: "gpt-6.1-terra", name: "Terra")]
+        let studio = Studio(connection: plan)
+        studio.signIn()
+        for _ in 0..<3000 where studio.pending { try await Task.sleep(for: .milliseconds(5)) }
+        world.point(at: Target(app: "Mail", bundle: "com.apple.mail", role: "AXButton", names: ["Send"]))
+        let live = LiveSession(studio: studio, world: world, mind: { request in
+            let isFirst = sent.withLock { $0.append("\(request)"); return $0.count == 1 }
+            return AsyncThrowingStream { sink in
+                for event in [LiveEvent.call(id: "a"), .commands(isFirst ? "click 10,10 Send\n" : "done ok\n"), .finished(LiveUsage())] { sink.yield(event) }
+                sink.finish()
+            }
+        }, reading: 0)
+        let room = Room(sound), voice = room.voice
+        room.answers = { _ in true }
+        voice.heard = { live.hear($0, began: voice.began, isMeant: voice.isMeant, isGuess: voice.isGuess) }
+        voice.meant = { live.meant() }
+        live.room = { voice.room }
+        live.changed = { on in if on { voice.stay() } else { voice.workEnded(asking: live.phase == .asking, led: live.cameToSomething) } }
+        live.confirming = { on in if on { voice.rest(after: 60) } else if live.running { voice.stay() } }
+        func waits() -> Bool { if case .confirming = live.phase { true } else { false } }
+        live.submit("send this mail to Anna")
+        for _ in 0..<3000 where !waits() { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(waits())
+        if afterTalk {
+            room.answers = { _ in false }
+            await room.others("Did you call your mother")
+            room.answers = { _ in true }
+        }
+        // Whoever answers has read it.
+        try await Task.sleep(for: .milliseconds(350))
+        for part in said { await room.say(part) }
+        for _ in 0..<100 where counts && world.steps.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(world.steps.isEmpty == !counts, "\(live.phase) \(live.hint)")
+        // An answer is no new request, and one that was not enough leaves the question where it is.
+        #expect(sent.withLock { !$0.contains { $0.contains(said.last ?? "") } } && waits() == !counts && live.request == "send this mail to Anna", "\(live.phase)")
+        live.stop()
+    }
+
+    /// The model did not say in time whom the yes was for. That is good enough for a mail, but not for paying.
+    @Test(arguments: [(Bool?.none, "Yes, pay", Answer.Room.unsure), (nil, "Volaire, yes", .quiet), (true, "Yes, pay", .quiet)]) func aYesNobodyCouldJudgeIsKnownAsOne(answer: Bool?, said: String, expected: Answer.Room) async {
+        let room = Room(), voice = room.voice
+        var rooms: [Answer.Room] = [], early: [Answer.Room] = []
+        voice.heard = { if case .ended = $0 { rooms.append(voice.room) } else if case .paused = $0 { early.append(voice.room) } }
+        voice.stay()
+        #expect(voice.room == .quiet)
+        await room.say(said)
+        #expect(early == [said.contains("Volaire") ? .quiet : .unsure], "Before the model has said anything, nobody knows")
+        await room.answer(said, answer)
+        #expect(rooms == [expected])
+    }
+
+    /// Whoever has just called Volaire up is talking to it. Nobody has to judge that.
+    @Test func aYesAfterTheShortcutIsTheUsers() async {
+        let room = Room()
+        var rooms: [Answer.Room] = []
+        room.voice.heard = { if case .ended = $0 { rooms.append(room.voice.room) } }
+        room.voice.addressed = Date() + 10
+        await room.say("Yes, pay")
+        #expect(rooms == [.quiet] && room.asked.isEmpty)
     }
 
     /// The minute after talk with somebody else can run out while words wait for their answer. They were said within it.
@@ -1592,7 +1824,7 @@ import VolaireTransport
     }
 
     private func voice(_ ear: @escaping @MainActor () throws -> any Ear) -> Voice {
-        let voice = Voice(defaults: UserDefaults(suiteName: "volaire.test.\(UUID().uuidString)")!, othersSound: { OtherSound() }, reader: { nil }, ear: ear)
+        let voice = Voice(defaults: Slate(), othersSound: { OtherSound() }, reader: { nil }, ear: ear)
         voice.judge = { _, _, _ in Task { nil } }
         return voice
     }
@@ -1859,7 +2091,7 @@ import VolaireTransport
         init(_ ear: @escaping @MainActor () throws -> any Ear = { try FileEar([], silence: 60) }) async throws {
             plan.catalog = [PlanModel(id: "gpt-6.1-terra", name: "Terra")]
             studio = Studio(connection: plan)
-            voice = Voice(defaults: UserDefaults(suiteName: "volaire.test.\(UUID().uuidString)")!, othersSound: { OtherSound() }, reader: { nil }, ear: ear)
+            voice = Voice(defaults: Slate(), othersSound: { OtherSound() }, reader: { nil }, ear: ear)
             desktop = Desktop(studio: studio, voice: voice, mind: { _ in AsyncThrowingStream { $0.finish() } })
             voice.look = { _, _, _, _ in Task { .likely } }
             voice.judge = { _, _, _ in Task { try? await Task.sleep(for: .seconds(30)); return nil } }

@@ -12,7 +12,7 @@ struct Script: Sendable {
     private var agreed = 0
     /// How many of them were there at the last pause, and when it was. Work may have started with those, so they stay, whatever a later reading makes of them.
     private var told = (words: 0, until: 0.0)
-    /// When the pauses before the newest sound were.
+    /// Where the pauses before the newest sound were.
     var pauses: [Double] = []
 
     /// The model takes 15 seconds. A sentence is cut in a pause when it can be, and between two words when nobody pauses.
@@ -71,11 +71,11 @@ struct Script: Sendable {
 
     /// How many of these words there were at each pause.
     func breaks(_ words: [ReadWord]) -> [Int] {
-        // The name of an app can be two words.
-        func count(_ words: [ReadWord]) -> Int { words.reduce(0) { $0 + $1.text.split(whereSeparator: \.isWhitespace).count } }
-        let all = count(words)
-        return pauses.map { pause in count(words.filter { $0.from < pause }) }.reduce(into: []) { if $1 > 0, $1 < all, $0.last != $1 { $0.append($1) } }
+        let all = count(words, before: .infinity)
+        return pauses.map { count(words, before: $0) }.reduce(into: []) { if $1 > 0, $1 < all, $0.last != $1 { $0.append($1) } }
     }
+    /// The name of an app can be two words.
+    func count(_ words: [ReadWord], before time: Double) -> Int { words.reduce(0) { $1.from < time ? $0 + $1.text.split(whereSeparator: \.isWhitespace).count : $0 } }
 
     /// How sure it is of all of it. It writes English words for any language, but is never this sure of them.
     var sure: Double {
