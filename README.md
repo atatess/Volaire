@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/hero.svg" alt="Volaire. Say it. Watch your Mac do it." width="100%"></p>
 
 <p align="center">
-<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/badge/release-0.17.1-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Latest release"></a>
+<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/badge/release-0.17.2-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Latest release"></a>
 <img src="https://img.shields.io/badge/macOS-14%2B-8b5cf6?style=for-the-badge&labelColor=110e33&logo=apple&logoColor=white" alt="macOS 14 or later">
 <img src="https://img.shields.io/badge/Swift-6-8b5cf6?style=for-the-badge&labelColor=110e33&logo=swift&logoColor=white" alt="Swift 6">
 <img src="https://img.shields.io/badge/dependencies-0-8b5cf6?style=for-the-badge&labelColor=110e33" alt="No dependencies">
@@ -64,10 +64,12 @@ You need a Mac with Apple silicon, macOS 14 or later (**macOS 26 for voice**) an
 
 The first launch asks for what it needs, one thing at a time:
 
-- **Hands:** Accessibility, so it can click and type.
+- **Hands:** Accessibility, so it can click and type. macOS 27 calls it Device Control and Data Access, 27.3 System & App Protection Override.
 - **Eyes:** Screen Recording, so it can see the screen.
 - **A mind:** your own ChatGPT plan. There is no API key, and Volaire never buys credits.
 - **Ears:** the Microphone, only if you want to talk to it.
+
+Is Volaire switched on in the list and still waiting? Then the entry belongs to an older copy with another signature. Since 0.17.2 Volaire clears that up itself. By hand: select Volaire in the list, remove it with **–**, open Volaire again and let it ask once more.
 
 Then say what you want. From 0.17 on, Volaire [keeps itself up to date](docs/live.md#speaking-to-it).
 
@@ -120,10 +122,11 @@ Volaire can read English speech with [Parakeet TDT 0.6B v2](https://huggingface.
 
 Found a way around any of this? [Tell us privately](SECURITY.md).
 
-## Seven days, eleven releases
+## Seven days, twelve releases
 
 | Version | What it learned |
 | --- | --- |
+| [**0.17.2**](https://github.com/atatess/Volaire/releases/tag/v0.17.2) · 31 Dec | Gets past an old entry in the permission list |
 | [**0.17.1**](https://github.com/atatess/Volaire/releases/tag/v0.17.1) · 31 Dec | The first one that can arrive by itself |
 | [**0.17**](https://github.com/atatess/Volaire/releases/tag/v0.17.0) · 30 Dec | Stops missing requests, keeps itself up to date |
 | [**0.16.2**](https://github.com/atatess/Volaire/releases/tag/v0.16.2) · 29 Dec | Installs beautifully and shows newcomers the way |

@@ -1,4 +1,5 @@
 import SwiftUI
+import VolaireAX
 import VolaireCore
 
 struct VolaireApp: App {
@@ -126,14 +127,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 struct AccessHelp: View {
+    @State private var hasAsked = false
+
     var body: some View {
         HStack {
-            Link("Accessibility settings",
-                 destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+            Button(hasAsked ? "Open System Settings" : "Allow") {
+                Grant.hands.ask(again: hasAsked || WindowReader.trustedEverywhere)
+                hasAsked = true
+            }
             Button("Show app in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
             }
-            .help("Add this copy of Volaire. After rebuilding you may need to remove the previous entry first.")
+            .help("To add this copy of Volaire to the list by hand.")
         }
     }
 }

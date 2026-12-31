@@ -185,18 +185,24 @@ struct LivePanel: View {
                 need(problem, "Try again") { desktop.registerKeys() }
             }
             if !desktop.trusted {
-                need("Allow Accessibility so Volaire can click and type.", "Open Settings") {
-                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-                }
+                need("Volaire may not click and type yet. Turn it on in System Settings under “\(Lists.here.hands)”.",
+                     desktop.requestedHands ? "Open Settings" : "Allow", desktop.enableHands)
             }
             if !desktop.screenAllowed {
-                need("Allow Screen Recording so Volaire can see the screen. Reopen Volaire afterwards.",
+                need("Volaire may not see the screen yet. Turn it on in System Settings under “\(Lists.here.eyes)” and reopen it.",
                      desktop.requestedScreen ? "Open Settings" : "Allow", desktop.enableScreen)
             }
             if let issue = studio.signInIssue {
                 if studio.signedIn { need(issue, "OK") { studio.dismissSignInIssue() } } else { need(issue, "Connect") { studio.signIn() } }
             }
             if let voiceNeed { need(voiceNeed.text, voiceNeed.button, voiceNeed.act) }
+        }
+        // Whoever comes back from System Settings should not have to ask whether it has worked.
+        .task {
+            while !Task.isCancelled {
+                if !desktop.trusted || !desktop.screenAllowed { desktop.refreshAccess() }
+                try? await Task.sleep(for: .seconds(1))
+            }
         }
         .font(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -31,6 +31,7 @@ final class Desktop: NSObject, NSWindowDelegate {
     private(set) var trusted = true
     private(set) var screenAllowed = false
     private(set) var requestedScreen = false
+    private(set) var requestedHands = false
     /// Changes whenever the text field should take focus.
     private(set) var summons = 0
     /// Whether the panel has the keyboard.
@@ -321,7 +322,7 @@ final class Desktop: NSObject, NSWindowDelegate {
     }
 
     func refreshAccess() {
-        trusted = WindowReader.trusted
+        trusted = WindowReader.trustedEverywhere
         let granted = CGPreflightScreenCaptureAccess()
         if granted && !screenAllowed { WindowDriver.prepareScreenReader() }
         screenAllowed = granted
@@ -330,12 +331,15 @@ final class Desktop: NSObject, NSWindowDelegate {
     func enableScreen() {
         defer { refreshAccess() }
         guard !CGPreflightScreenCaptureAccess() else { return }
-        if !requestedScreen {
-            requestedScreen = true
-            _ = CGRequestScreenCaptureAccess()
-        } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
-        }
+        Grant.eyes.ask(again: requestedScreen)
+        requestedScreen = true
+    }
+
+    func enableHands() {
+        defer { refreshAccess() }
+        guard !WindowReader.trustedEverywhere else { return }
+        Grant.hands.ask(again: requestedHands)
+        requestedHands = true
     }
 
     // MARK: Requests

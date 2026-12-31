@@ -1,6 +1,7 @@
 import AVFoundation
 import Observation
 import SwiftUI
+import VolaireAX
 
 /// The first launch: what Volaire needs before it can do anything, one thing at a time.
 /// It looks at what macOS allows rather than at what was clicked, so it goes on at the right place after a restart.
@@ -21,8 +22,14 @@ final class Welcome {
         var has: @MainActor (Step) -> Bool
         /// Asks macOS or the user's browser. `again` is every time after the first.
         var ask: @MainActor (Step, _ again: Bool) -> Void
-        /// Screen Recording is allowed, but not for a copy that was already open.
-        var seesAfterReopening: @Sendable () async -> Bool = { false }
+        /// What a copy would have that opens now. macOS lets one that was already open see the screen only then, and that one can also miss that it was allowed hands.
+        /// Nil if nobody could say.
+        var hasAfterReopening: @Sendable () async -> Set<Step>? = { nil }
+        /// Some apps only, not all.
+        var isLimited: @MainActor () -> Bool = { false }
+        /// Takes Volaire off the list for its hands, with whatever macOS has noted there.
+        var leaveList: @Sendable () async -> Void = {}
+        var lists = Lists()
         /// Says whether the new copy has started. It closes this one.
         var reopen: @MainActor () async -> Bool = { true }
         /// Shows where the app has to be dragged from.
@@ -37,16 +44,30 @@ final class Welcome {
     let isAstray: Bool
     /// The keys that bring up the field, as signs. They can change while another copy still holds them.
     @ObservationIgnored let keys: () -> String?
-    private(set) var page: Page { didSet { if page == .ready, oldValue != .ready { whenReady?() } } }
+    private(set) var page: Page {
+        didSet {
+            guard page != oldValue else { return }
+            (waiting, isStuck, askedLast) = (nil, false, .now)
+            if page == .ready { whenReady?() }
+        }
+    }
     private(set) var done: Set<Step> = []
     private(set) var asked: Set<Step> = []
-    private(set) var mustReopen = false
+    /// A new copy would have this one.
+    private var waiting: Step?
+    var mustReopen: Bool { waiting.map { page == .need($0) } == true }
+    /// It was asked for a while ago, and nothing has happened.
+    private(set) var isStuck = false
     private(set) var isReopening = false
     private(set) var earsRefused = false
     /// The plane leaves the window.
     private(set) var isLeaving = false
     @ObservationIgnored let access: Access
     @ObservationIgnored var patience = Duration.seconds(10)
+    /// How long it takes to find a switch, and for macOS to pass it on.
+    @ObservationIgnored var stuckAfter = Duration.seconds(12)
+    @ObservationIgnored var delay = Duration.seconds(2)
+    @ObservationIgnored private var askedLast: ContinuousClock.Instant?
     /// The user has gone through it, or has closed the window.
     @ObservationIgnored var ended: ((_ isReady: Bool) -> Void)?
     /// Something was allowed in another app, so the window should come back to the front.
@@ -100,12 +121,8 @@ final class Welcome {
             var turn = 0
             while !Task.isCancelled {
                 self?.refresh()
-                // Another process has to look, because macOS tells this one only what was true when it started.
-                // That costs more than the rest, so not at the same pace for somebody who has gone to lunch.
-                if turn % (turn < 400 ? 3 : 20) == 0, let self, page == .need(.eyes), asked.contains(.eyes), !mustReopen, await access.seesAfterReopening(), page == .need(.eyes) {
-                    mustReopen = true
-                    gotOn?()
-                }
+                // This costs more than the rest, so not at the same pace for somebody who has gone to lunch.
+                if turn % (turn < 400 ? 3 : 20) == 0 { await self?.askAnother() }
                 turn += 1
                 try? await Task.sleep(for: .milliseconds(500))
             }
@@ -113,6 +130,20 @@ final class Welcome {
     }
 
     func stop() { watch?.cancel() }
+
+    /// Another process has to look, because macOS tells this one what was true when it started.
+    /// About the hands it says more later, but if that gets lost, this one would wait for ever.
+    private func askAnother() async {
+        guard case .need(let step) = page, step == .hands || step == .eyes, asked.contains(step), !mustReopen, !isReopening else { return }
+        if step == .hands, !isStuck, let askedLast, askedLast.duration(to: .now) > stuckAfter { isStuck = true }
+        guard await access.hasAfterReopening()?.contains(step) == true else { return }
+        let end = ContinuousClock.now + delay
+        while step == .hands, !access.has(step), .now < end, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        refresh()
+        guard !Task.isCancelled, page == .need(step), !isReopening else { return }
+        waiting = step
+        gotOn?()
+    }
 
     func refresh() {
         let now = Set(steps.filter(access.has)), isMore = !now.subtracting(done).isEmpty
@@ -129,18 +160,10 @@ final class Welcome {
         case .hello:
             greeted = true
             page = next
-        case .need(.eyes) where mustReopen:
-            // A second new copy would only be in the way of the first.
-            guard !isReopening else { return }
-            isReopening = true
-            Task { [weak self, access, patience] in
-                // The new copy closes this one. If it has not done so by then, something is wrong with it.
-                if await access.reopen() { try? await Task.sleep(for: patience) }
-                self?.isReopening = false
-            }
+        case .need where mustReopen || isReopening: reopen()
         case .need(let step):
             access.ask(step, asked.contains(step))
-            asked.insert(step)
+            if asked.insert(step).inserted { askedLast = .now }
             refresh()
         case .ready:
             guard !isLeaving else { return }
@@ -153,11 +176,34 @@ final class Welcome {
         }
     }
 
-    /// Only the ears can wait. Without the others it can do nothing.
-    func skip() {
-        guard page == .need(.ears) else { return }
-        declined.insert(.ears)
-        page = next
+    private func reopen(first: @escaping @Sendable () async -> Void = {}) {
+        // A second new copy would only be in the way of the first.
+        guard !isReopening else { return }
+        isReopening = true
+        Task { [weak self, access, patience] in
+            await first()
+            // The new copy closes this one. If it has not done so by then, something is wrong with it.
+            if await access.reopen() { try? await Task.sleep(for: patience) }
+            self?.isReopening = false
+        }
+    }
+
+    /// The small button beside the big one.
+    func goAnotherWay() {
+        switch page {
+        // macOS can hold on to an old answer, for example the one for a copy that was deleted. A new copy with a new entry begins like the first one ever.
+        case .need(.hands) where isStuck && !mustReopen:
+            refresh()
+            guard page == .need(.hands) else { return }
+            // They may have found the switch just before the click. Then it must stay as it is.
+            reopen { [access] in if let has = await access.hasAfterReopening(), !has.contains(.hands) { await access.leaveList() } }
+        case .need(.mind): access.cancel()
+        // Only the ears can wait. Without the others it can do nothing.
+        case .need(.ears):
+            declined.insert(.ears)
+            page = next
+        default: break
+        }
     }
 }
 
@@ -191,23 +237,35 @@ extension Welcome {
     }
 
     var words: Words {
-        let list = "Turn on Volaire in the list. This window notices it by itself."
+        let lists = access.lists
+        func path(_ list: String) -> String { "Privacy & Security → \(list)" }
         switch page {
         case .astray:
             return Words(title: "Not landed yet", text: "Volaire is still in its disk image. Drag it into Applications and open it from there.", button: "Show me")
         case .hello:
             let needs = steps.count == 4 ? "Four things and it can start: hands, eyes, a mind and ears." : "Three things and it can start: hands, eyes and a mind."
             return Words(title: "Volaire has landed", text: needs, button: "Let’s go", note: "macOS and your browser will ask you for them, one after another.")
+        case .need where isReopening && !mustReopen:
+            return Words(title: "One blink, please", text: "Volaire opens once more.", button: "")
+        case .need(.hands) where mustReopen:
+            return Words(title: "One blink, please", text: "It has hands now. Volaire has to open once more to use them.", button: "Reopen Volaire")
         case .need(.hands):
-            return asked.contains(.hands)
-                ? Words(title: "Give it hands", text: list, button: "Open Settings", note: "Privacy & Security → Accessibility")
-                : Words(title: "Give it hands", text: "So it can click, type and read in other apps, as you do. Touch the mouse and it steps aside.", button: "Allow Accessibility",
-                        note: "You can take this back at any time in System Settings.")
+            guard asked.contains(.hands) else {
+                return Words(title: "Give it hands", text: "So it can click, type and read in other apps, as you do. Touch the mouse and it steps aside.", button: "Allow Access",
+                             note: "You can take this back at any time in System Settings.")
+            }
+            var text = "Turn on Volaire in the list. This window notices it by itself."
+            if let everything = lists.everything {
+                text = access.isLimited() ? "So far it may use some apps only. Take Volaire off the list with − and add it again with +. Then choose “\(everything)”."
+                    : "Click + under the list and pick Volaire. Then choose “\(everything)” and confirm each point."
+            }
+            if isStuck { text += " Is it on already? Then start over: Volaire leaves the list, opens again and asks once more." }
+            return Words(title: "Give it hands", text: text, button: "Open Settings", note: path(lists.hands), second: isStuck ? "Start over" : nil)
         case .need(.eyes) where mustReopen:
             return Words(title: "One blink, please", text: "It may see the screen now. macOS wants Volaire to open once more for that.", button: isReopening ? "" : "Reopen Volaire")
         case .need(.eyes):
             return asked.contains(.eyes)
-                ? Words(title: "Give it eyes", text: "Turn on Volaire in the list. If macOS offers to quit and reopen it, say yes.", button: "Open Settings", note: "Privacy & Security → Screen Recording")
+                ? Words(title: "Give it eyes", text: "Turn on Volaire in the list. If macOS offers to quit and reopen it, say yes.", button: "Open Settings", note: path(lists.eyes))
                 : Words(title: "Give it eyes", text: "So it can see what you see. Once it starts on something, ChatGPT gets pictures of all your screens and can read what is in your windows.", button: "Allow Screen Recording",
                         note: "Close what it should not see.")
         case .need(.mind):
@@ -218,7 +276,7 @@ extension Welcome {
                         note: state.problem ?? "Your browser opens for this.")
         case .need(.ears):
             return earsRefused
-                ? Words(title: "Give it ears", text: "macOS keeps the microphone from Volaire. Turn it on in the list, or type instead.", button: "Open Settings", note: "Privacy & Security → Microphone", second: "I’d rather type")
+                ? Words(title: "Give it ears", text: "macOS keeps the microphone from Volaire. Turn it on in the list, or type instead.", button: "Open Settings", note: path(lists.ears), second: "I’d rather type")
                 : Words(title: "Give it ears", text: "Then just talk. Your voice stays on this Mac. Only words that may be for Volaire go to ChatGPT.", button: "Allow Microphone", second: "I’d rather type")
         case .ready:
             return done.contains(.ears)
@@ -232,12 +290,11 @@ extension Welcome {
 
 extension Welcome.Access {
     @MainActor static func real(_ desktop: Desktop) -> Self {
-        func open(_ pane: String) { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(pane)")!) }
         let studio = desktop.studio
         return Self(
             has: { [weak desktop] step in
                 switch step {
-                case .hands: AXIsProcessTrusted()
+                case .hands: WindowReader.trustedEverywhere
                 case .eyes: CGPreflightScreenCaptureAccess()
                 // A saved sign-in counts while it is being renewed, unless that has failed before.
                 case .mind: desktop.map { $0.studio.signedIn || $0.studio.resuming && $0.studio.failures == 0 } == true
@@ -246,27 +303,19 @@ extension Welcome.Access {
             },
             ask: { [weak desktop] step, again in
                 switch step {
-                case .hands:
-                    // Only this question puts Volaire on the list in System Settings.
-                    if again { open("Accessibility") } else { _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) }
-                case .eyes: if again { open("ScreenCapture") } else { _ = CGRequestScreenCaptureAccess() }
+                case .hands: Grant.hands.ask(again: again)
+                case .eyes: Grant.eyes.ask(again: again)
                 case .mind: desktop?.studio.signIn()
                 case .ears:
-                    if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined { Task { await AVCaptureDevice.requestAccess(for: .audio) } } else { open("Microphone") }
+                    if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined { Task { await AVCaptureDevice.requestAccess(for: .audio) } } else {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+                    }
                 }
             },
-            seesAfterReopening: {
-                guard let me = Bundle.main.executableURL else { return false }
-                return await Task.detached {
-                    let check = Process(), pipe = Pipe()
-                    (check.executableURL, check.arguments, check.standardOutput) = (me, ["--check-access"], pipe)
-                    guard (try? check.run()) != nil else { return false }
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 5) { if check.isRunning { check.terminate() } }
-                    let answer = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
-                    check.waitUntilExit()
-                    return String(decoding: answer, as: UTF8.self).contains("ScreenRecording=true")
-                }.value
-            },
+            hasAfterReopening: { await Grant.ofNewCopy().map { Set($0.allowed.map { $0 == .hands ? .hands : .eyes }) } },
+            isLimited: { WindowReader.trusted && !WindowReader.trustedEverywhere },
+            leaveList: { await Grant.hands.leaveList() },
+            lists: .here,
             reopen: {
                 let how = NSWorkspace.OpenConfiguration()
                 how.createsNewApplicationInstance = true
@@ -356,7 +405,7 @@ struct WelcomeView: View {
                     Button(words.button) { welcome.go() }.buttonStyle(Bright()).keyboardShortcut(.defaultAction)
                 }
                 if let second = words.second {
-                    Button(second) { if welcome.page == .need(.mind) { welcome.access.cancel() } else { welcome.skip() } }
+                    Button(second) { welcome.goAnotherWay() }
                         .buttonStyle(.plain).font(.system(size: 13.5, weight: .medium)).foregroundStyle(.white.opacity(0.85)).keyboardShortcut(.cancelAction)
                 }
             }

@@ -88,7 +88,7 @@ struct DesktopPanel: View {
             if let notice = desktop.keys.fallback(.stop) { message(notice, icon: "keyboard") }
             if needsAccess {
                 VStack(alignment: .leading, spacing: 6) {
-                    message("Volaire needs Accessibility access to read and use other apps.", icon: "hand.raised")
+                    message("Volaire may not read and use other apps yet. Turn it on in System Settings under “\(Lists.here.hands)”.", icon: "hand.raised")
                     AccessHelp().padding(.leading, 24)
                 }
             }

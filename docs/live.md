@@ -6,7 +6,7 @@ Say or type what you want. Volaire looks at the whole screen, works in whatever 
 
 ## Use it
 
-1. Build and open the app ([how](../README.md#run-the-app)). macOS asks for **Accessibility** and **Screen Recording**. Those two are all Volaire needs.
+1. Build and open the app ([how](../README.md#run-the-app)). macOS asks for **Accessibility** (on macOS 27 **Device Control and Data Access**, from 27.3 **System & App Protection Override**) and **Screen Recording**. Those two are all Volaire needs.
 2. Choose **Connect** and sign in to ChatGPT in your browser. You do this once. Volaire renews the sign-in by itself until you sign out.
 3. Press **⌥⇧Space**, type a request and press Return. The field shrinks to one line at the top of the screen that shows the current step, and goes away soon after the work is done.
 4. To speak instead, click the microphone in the field. macOS asks once for the **Microphone**. From then on Volaire listens all the time, until you click the microphone again. [More about voice](#speaking-to-it).

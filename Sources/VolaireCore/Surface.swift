@@ -79,7 +79,7 @@ public enum Failure: Error, LocalizedError, Equatable {
         case .longSource: "Shorten the source text to 8,000 UTF-8 bytes or less."
         case .invalidValue(let label): "The proposed value for \(label) is empty, too long or unsupported."
         case .pinned(let label): "\(label) is protected. Unpin it to allow this change."
-        case .noPermission: "To use practice, add Volaire under System Settings → Privacy & Security → Accessibility. Local preview still works."
+        case .noPermission: "To use practice, add Volaire under System Settings → Privacy & Security. Local preview still works."
         case .missingWindow: "The practice window is closed or unavailable."
         case .readingFailed: "Could not read a complete, unique set of controls."
         case .editing: "Finish editing in the practice window, then refresh the fields."

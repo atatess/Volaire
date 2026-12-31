@@ -10,7 +10,7 @@ public enum HandsIssue: Error, LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .accessibility: "Volaire needs Accessibility access."
+        case .accessibility: "macOS does not let Volaire use other apps yet"
         case .offscreen: "that point is outside the picture"
         case .unknownKey(let key): "this keyboard layout has no key for \(key)"
         case .notFound(let name): "no app named \(name) was found"

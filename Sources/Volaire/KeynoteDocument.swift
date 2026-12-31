@@ -6,7 +6,7 @@ enum DeckError: Error, LocalizedError {
     case permission, blank, changed, notEditable, busy, geometry
     var errorDescription: String? {
         switch self {
-        case .permission: "Add Volaire in Accessibility settings to edit a new document."
+        case .permission: "Add Volaire under System Settings → Privacy & Security → \(Lists.here.hands) to edit a new document."
         case .blank: "Open one new, unsaved Keynote presentation with the standard English Title slide. Leave all three placeholders intact and the slide navigator visible."
         case .changed: "The Keynote window, slide or text boxes changed. Check the document before continuing."
         case .notEditable: "Keynote didn't accept this text edit. Check the slide before continuing."

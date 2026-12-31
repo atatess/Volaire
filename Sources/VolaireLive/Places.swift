@@ -256,7 +256,9 @@ enum Places {
 
     /// A switch in System Settings that opens the Mac to others or to an app. Nobody can list every pane that does, so one that is not known to be harmless counts.
     static func changesAccess(_ target: Target) -> Bool {
-        guard target.bundle == "com.apple.systempreferences", ["AXCheckBox", "AXSwitch", "AXRadioButton", "AXPopUpButton"].contains(target.role) else { return false }
+        guard target.bundle == "com.apple.systempreferences" else { return false }
+        if letsAppIn(target) { return true }
+        guard ["AXCheckBox", "AXSwitch", "AXRadioButton", "AXPopUpButton"].contains(target.role) else { return false }
         let text = Wording.fold(([target.window] + target.names).joined(separator: " "))
         return ["privacy", "security", "sharing", "remote", "firewall", "filevault", "login", "password", "access", "find my", "vpn", "profile", "lock", "family",
                 "camera", "microphone", "recording", "input monitoring", "automation", "location services", "contacts", "calendars", "photos", "files & folders", "files and folders",
@@ -265,6 +267,19 @@ enum Places {
                 "datenschutz", "sicherheit", "freigabe", "teilen", "entfernte", "anmelde", "bildschirmaufnahme", "zugriff", "zugang", "ortungs", "automation", "kontakte"].contains(where: text.contains)
             // For the notifications of one app, the window has the name of that app.
             || ["AXCheckBox", "AXSwitch"].contains(target.role) && !isCalm(pane: target.window) && !["allow notifications", "bildirimlere izin ver", "mitteilungen erlauben"].contains(Wording.fold(target.names.first ?? ""))
+    }
+
+    /// Since macOS 27.3 an app gets into all others with buttons, where there used to be a switch. The + under such a list puts an app on it.
+    private static func letsAppIn(_ target: Target) -> Bool {
+        guard ["AXButton", "AXMenuButton", "AXMenuItem"].contains(target.role) else { return false }
+        let names = target.names.map(Wording.fold), window = Wording.fold(target.window)
+        if names.contains(where: { name in
+            ["override", "bypass", "allow", "modify settings", "at any time", "entire mac", "izin ver", "gecersiz kil", "korumalar", "erlauben", "zulassen", "umgehen"].contains(where: name.contains)
+                && !name.split(whereSeparator: { !$0.isLetter }).contains { ["don", "dont", "not", "nicht", "verme"].contains($0) }
+        }) { return true }
+        return ["override", "accessibility", "access", "recording", "monitoring", "management", "automation", "developer", "folders", "erisim", "kaydi", "izleme", "yonetimi", "otomasyon", "klasorler",
+                "bedienungshilfen", "zugriff", "uberwachung", "aufnahme", "verwaltung", "automation"].contains(where: window.contains)
+            && names.contains { ["+", "add", "ekle", "hinzufugen"].contains($0) || $0.hasPrefix("choose") || $0.hasPrefix("uygulamalari sec") }
     }
 
     /// A page on which an app or a site is let into an account. Its button often says no more than “Continue”.

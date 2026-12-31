@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import VolaireAX
 import VolaireCore
 
 @main
@@ -16,7 +17,7 @@ struct Launcher {
             if args[1] == "--request-screen-access" { _ = NSApplication.shared }
             let screen = CGPreflightScreenCaptureAccess()
                 || (args[1] == "--request-screen-access" && CGRequestScreenCaptureAccess())
-            print("Accessibility=\(AXIsProcessTrusted()) ScreenRecording=\(screen)")
+            print("Accessibility=\(WindowReader.trustedEverywhere) ScreenRecording=\(screen) SomeApps=\(WindowReader.trusted)")
             return
         }
         if args.count == 3, ["--practice-window", "--practice-focus-test"].contains(args[1]),

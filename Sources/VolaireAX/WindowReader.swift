@@ -10,6 +10,22 @@ public enum WindowReader {
     /// Whether this process already has Accessibility access. Never shows a prompt.
     public static var trusted: Bool { AXIsProcessTrusted() }
 
+    /// Whether that goes for every app. Since macOS 27.3 the user can keep it to some, and `trusted` is true for one already.
+    public static var trustedEverywhere: Bool {
+        guard trusted, #available(macOS 27.3, *) else { return trusted }
+        return AXIsProcessTrustedWithOptions(everyApp as CFDictionary)
+    }
+
+    /// macOS asks the user, and puts this app on its list.
+    public static func askForTrust() {
+        var question: [String: Any] = ["AXTrustedCheckOptionPrompt": true]
+        if #available(macOS 27.3, *) { question.merge(everyApp) { $1 } }
+        _ = AXIsProcessTrustedWithOptions(question as CFDictionary)
+    }
+
+    /// `kAXTrustedCheckOptionTargetBundleIdentifier` and `kAXTrustedCheckTargetAllApplications`, which older systems do not have.
+    private static let everyApp: [String: any Sendable] = ["AXTrustedCheckOptionTargetBundleIdentifier": "*"]
+
     public static var screenLocked: Bool {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         return session?["CGSSessionScreenIsLocked"] as? Bool == true

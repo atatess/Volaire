@@ -44,6 +44,19 @@ struct MandateTests {
         // For the notifications of one app, a spoken yes is enough.
         for (name, pane) in [("Allow notifications", "Slack"), ("Bildirimlere izin ver", "Slack"), ("Mitteilungen erlauben", "Slack")] { #expect(Consequence.judge(Self.click, on: at(name, pane)).matter == .setting && !turns("notifications = on", at(name, pane)), "\(name)") }
         #expect(Consequence.judge(Self.click, on: at("Allow notifications", "Privacy & Security")).matter == .access)
+        // Since macOS 27.3 an app is let into all others with buttons.
+        for name in ["Override System Protections", "Bypass System Protections", "Allow System & App Protection Override", "Allow System and App Protection Override", "Choose Apps", "Sistem Korumalarını Geçersiz Kıl", "Gerätesteuerung erlauben", "Modify Settings", "Add", "+"] {
+            for window in ["System & App Protection Override", "Aygıt Denetimi ve Veri Erişimi"] {
+                let button = Self.app("System Settings", "com.apple.systempreferences", window, "AXButton", [name])
+                for said in ["", "Allow Volaire", name] { #expect(Consequence.judge(Self.click, on: button, said: said).matter == .access, "\(name) in \(window)") }
+            }
+        }
+        for name in ["Don’t Allow", "Don't Allow", "Cancel", "Back", "Remove", "İzin Verme", "Done", "Open"] {
+            #expect(Consequence.judge(Self.click, on: Self.app("System Settings", "com.apple.systempreferences", "System & App Protection Override", "AXButton", [name])).matter != .access, "\(name)")
+        }
+        // Elsewhere these words mean something else.
+        #expect(Consequence.judge(Self.click, on: Self.app("System Settings", "com.apple.systempreferences", "Wallpaper", "AXButton", ["Add"])).matter != .access)
+        #expect(Consequence.judge(Self.click, on: Self.app("Notes", "com.apple.Notes", "Accessibility", "AXButton", ["Add"])).matter != .access)
         // Another app or a page can call its switch anything.
         for bundle in ["com.tinyspeck.slackmacgap", "com.google.Chrome"] { #expect(!covered("setting: notifications = on", Self.click, at("Notifications", "Notifications", in: bundle)), "\(bundle)") }
         // A sheet is about something else than the pane behind it. Twice is back again, and a drag or a key can do more.

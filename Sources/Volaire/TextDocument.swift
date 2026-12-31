@@ -8,7 +8,7 @@ enum TextDocumentError: Error, LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .noPermission: "Add Volaire under System Settings → Privacy & Security → Accessibility, then connect again."
+        case .noPermission: "Add Volaire under System Settings → Privacy & Security → \(Lists.here.hands), then connect again."
         case .notRunning: "Open TextEdit, choose File → New, then connect again."
         case .severalCopies: "More than one TextEdit is running. Quit the extra copies, then connect again."
         case .notApple: "Only the TextEdit that comes with macOS is supported. Quit this copy and open the one in Applications."

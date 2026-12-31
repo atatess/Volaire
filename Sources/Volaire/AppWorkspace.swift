@@ -98,7 +98,7 @@ struct AppWorkspace: View {
                     (session.scope.isEmpty ? "Work across apps" : "Waiting for a window"))
                 .font(.title2.bold())
             if needsAccess {
-                Text("macOS requires Accessibility permission to read and operate other apps. Add this copy of Volaire in System Settings and turn it on.")
+                Text("macOS has to let Volaire read and operate other apps. Turn it on in System Settings under “\(Lists.here.hands)”.")
                     .frame(maxWidth: 410)
                 if !session.needsPermission {
                     AccessHelp().controlSize(.large)

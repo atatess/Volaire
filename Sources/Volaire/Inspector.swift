@@ -459,7 +459,7 @@ private struct InspectionFailure {
         case .notTrusted:
             self.init(
                 title: "Accessibility access is off",
-                detail: "Add this copy of Volaire to Accessibility, then try again. After a rebuild, you may need to remove the old entry and add the new copy. That permission also allows control of other apps. This inspector only reads.",
+                detail: "Add this copy of Volaire under “\(Lists.here.hands)”, then try again. That permission also allows control of other apps. This inspector only reads.",
                 symbol: "lock")
             self.needsAccess = true
         case .unresponsive:
