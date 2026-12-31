@@ -110,7 +110,7 @@ final class Voice {
     /// The user is in a call, and this Mac cannot tell by itself what is for Volaire. So it has to be called.
     private(set) var hearsCall = false
     /// Nothing comes of the words being said, or not yet.
-    var ignores: Bool { sentences.last.map { $0.isDone || trust($0) == .none } ?? false }
+    var ignores: Bool { sentences.last.map { $0.isDone || $0.failed != nil || trust($0) == .none } ?? false }
     /// What has been passed on of the words being said. Nil between two requests.
     @ObservationIgnored private var newest: Heard?
     /// When the sentence started that is being passed on.
@@ -184,6 +184,8 @@ final class Voice {
         var hasYes: Bool { verdicts.last { told.contains($0.words) && ($0.answer == .yes || $0.answer == .no) }?.answer == .yes }
         /// Volaire knows that someone speaks, and that it is for it.
         var hasBegun = false, isKnown = false
+        /// The words that have been passed on, and those of them that Volaire has tried to do something with, and could not.
+        var given = "", failed: String?
         /// The newest words that have not been passed on, and how it ended.
         var waiting: Heard?, end: Heard?
         /// Nothing more comes of it.
@@ -468,6 +470,16 @@ final class Voice {
         close(at: nil)
     }
 
+    /// The rest of a sentence must not start again what has just ended. Words said into a question may be its answer.
+    func workEnded(_ phase: LiveSession.Phase, led: Bool) {
+        switch phase {
+        case .finished, .asking: break
+        case .failed: giveUp()
+        default: drop()
+        }
+        workEnded(asking: phase == .asking, led: led)
+    }
+
     /// The work has ended. A follow-up needs no shortcut.
     /// `led` means that something came of it. Talk in the room would otherwise keep the microphone on for ever.
     func workEnded(asking: Bool, led: Bool) {
@@ -495,6 +507,17 @@ final class Voice {
         // Nor does the stop before it.
         stopped?.until = .distantPast
         forget()
+    }
+
+    /// The work has failed, and the rest of the sentence must not begin it again. But words that only sounded like a request can still
+    /// become one: “I'll be there in a minute, just save the file.” The same goes for those that nobody has judged yet.
+    private func giveUp() {
+        guard !takingBack.0 else { return }
+        for sentence in sentences where sentence.hasBegun {
+            if sentence.isKnown { sentence.isDone = true } else { sentence.failed = sentence.given }
+        }
+        sentences.removeAll { $0.isDone && $0.end != nil }
+        (words, newest) = ("", nil)
     }
 
     private func forget() {
@@ -989,7 +1012,11 @@ final class Voice {
                     isMeant = trust == .full || isAimed == true
                     isGuess = !isMeant && reason(sentence) != .moment
                 }
-                if trust != .none {
+                // More words, and the model has said that all of them are for Volaire. So it begins anew. A yes about the first ones says nothing about “… stop”,
+                // and no answer at all says nothing either.
+                let words = Self.plain(sentence.words.text)
+                if let failed = sentence.failed, isMeant, words != failed, sentence.verdicts.last(where: { $0.words == words })?.answer == .yes { (sentence.failed, sentence.hasBegun) = (nil, false) }
+                if trust != .none, sentence.failed == nil {
                     if !sentence.hasBegun {
                         (sentence.hasBegun, began) = (true, sentence.began)
                         give(.began)
@@ -998,6 +1025,7 @@ final class Voice {
                     if trust == .full || verdict(sentence) == .yes || isSeen(Self.plain(sentence.words.text), sentence), let waiting = sentence.waiting {
                         sentence.waiting = nil
                         if case .paused(let said) = waiting, LiveSession.isStop(said, after: []) { sentence.stop = Self.plain(said.text) }
+                        sentence.given = Self.plain(sentence.words.text)
                         give(waiting)
                     }
                     if isMeant, !sentence.isKnown, !sentence.isDone {
@@ -1007,7 +1035,7 @@ final class Voice {
                         meant?()
                         askAgain()
                     }
-                } else if sentence.hasBegun, isAimed == false { takeBack(sentence) }
+                } else if trust == .none, sentence.hasBegun, isAimed == false { takeBack(sentence) }
             }
             guard let end = sentence.end else { return }
             if case .ended(let said) = end {
@@ -1019,11 +1047,13 @@ final class Voice {
                     lately = lately.suffix(5) + [Addressee.Line(text: said.text, isAimed: isAimed, isFromCall: !isAimed && !sentence.sound.recording.isEmpty,
                                                               isKept: !isAimed && !sentence.told.contains(Self.plain(said.text)))]
                 }
-                if !sentence.isDone, isAimed {
+                if sentence.failed != nil {
+                    // Nothing has come of it, and nothing was added.
+                } else if !sentence.isDone, isAimed {
                     spoke(said.tongue)
                     give(end)
                 } else if !sentence.isDone, sentence.hasBegun { takeBack(sentence) }
-            } else if sentence.hasBegun, !sentence.isDone { give(end) }
+            } else if sentence.hasBegun, sentence.failed == nil, !sentence.isDone { give(end) }
             sentences.removeAll { $0 === sentence }
         }
     }

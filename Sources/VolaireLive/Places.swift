@@ -160,6 +160,10 @@ enum Places {
     private static let money: Set<String> = ["checkout", "payment", "payments", "pay", "cart", "basket", "billing", "order", "purchase", "booking", "reservation", "invoice", "transfer", "donate", "donation", "bank", "subscription",
                                              "money", "wallet", "crypto", "deposit", "withdraw", "withdrawal", "trade", "trading", "iban", "metamask",
                                              "odeme", "sepet", "sepetim", "siparis", "satin", "fatura", "havale", "eft", "para", "cuzdan", "kripto", "bagis", "rezervasyon", "kasse", "zahlung", "uberweisung", "uberweisen", "transferencia", "virement", "bonifico", "warenkorb", "bestellung", "buchung", "pago", "carrito", "paiement", "panier", "pagamento", "carrello"]
+    /// Shares and coins change hands here with one press.
+    static func trades(_ target: Target) -> Bool {
+        isBrowser(target.bundle) && on(target, ["coinbase.com", "binance.com", "kraken.com", "crypto.com", "okx.com", "bybit.com", "btcturk.com", "paribu.com", "robinhood.com", "etrade.com", "interactivebrokers.com", "tradingview.com", "midas.app", "getmidas.com"])
+    }
     static func isCalendar(_ target: Target) -> Bool {
         target.bundle == "com.apple.iCal" || target.bundle == "com.microsoft.Outlook" || on(target, calendarHosts) || at(target, calendarPages) || isTitled(target, calendarSites)
     }

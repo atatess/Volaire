@@ -62,15 +62,17 @@ public actor Reader: Reads {
 
     // MARK: Loading
 
-    @MainActor private static var loading: Task<Reader?, Never>?
-    /// The one that is ready. macOS prepares the model for a while when it sees it for the first time, and nobody waits for that.
-    @MainActor public private(set) static var ready: Reader?
+    @MainActor private static var loading: Task<(any Reads)?, Never>?
+    /// The one that is ready: Parakeet when it is on this Mac, or else the small one that comes with Volaire.
+    /// macOS prepares Parakeet for a while when it sees it for the first time, and nobody waits for that.
+    @MainActor public private(set) static var ready: (any Reads)?
 
     @MainActor public static func warm() {
         guard loading == nil else { return }
         loading = Task {
-            let reader = await Task.detached(priority: .utility) { () -> Reader? in
-                await working()
+            let reader = await Task.detached(priority: .utility) { () -> (any Reads)? in
+                if let parakeet = await working() { return parakeet }
+                return TinyReader.home.flatMap { try? TinyReader($0) }
             }.value
             ready = reader
             return reader
@@ -90,8 +92,8 @@ public actor Reader: Reads {
         _ = find(own: own, shared: shared)
         return reader
     }
-    /// Waits for it. Nil when this Mac does not have it.
-    @discardableResult @MainActor public static func loaded() async -> Reader? {
+    /// Waits for it. Nil when neither works.
+    @discardableResult @MainActor public static func loaded() async -> (any Reads)? {
         warm()
         return await loading?.value
     }

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Where sound comes from: 16 kHz, one channel, in pieces of a tenth of a second at most.
 public protocol Ear: Sendable {
@@ -40,6 +41,8 @@ public actor Listener: Listening {
     static let rest = 6.0
     /// Seconds until a reader that was given up is tried again.
     static let chance = 60.0
+    /// Seconds that Apple's recogniser has to get ready. Longer than it takes when macOS sees it for the first time.
+    private let patience: Double
     /// Why listening has to end by itself.
     private var issue: VoiceIssue?
     /// Stands still while the Mac sleeps.
@@ -49,14 +52,15 @@ public actor Listener: Listening {
     private let loudness: (@Sendable (Double) -> Void)?
 
     /// Listens for all of these languages at once. The first one is expected.
-    public init(_ languages: [Locale], names: [String] = [], ear: any Ear, reader: (any Reads)? = nil, limits: Turns.Limits = .init(), loudness: (@Sendable (Double) -> Void)? = nil,
-                report: @escaping @Sendable (Heard) -> Void) {
+    public init(_ languages: [Locale], names: [String] = [], ear: any Ear, reader: (any Reads)? = nil, limits: Turns.Limits = .init(), patience: Double = 45,
+                loudness: (@Sendable (Double) -> Void)? = nil, report: @escaping @Sendable (Heard) -> Void) {
         self.languages = languages
         self.names = names
         self.ear = ear
         self.report = report
         self.loudness = loudness
         self.reader = reader
+        self.patience = patience
         english = languages.firstIndex { $0.language.languageCode?.identifier == "en" }
         turns = Turns(limits, tongues: languages.count, reader: reader == nil ? nil : english, names: names)
     }
@@ -72,7 +76,7 @@ public actor Listener: Listening {
         defer { ear.close() }
         // People speak right after the shortcut. What they say waits while the recogniser gets ready.
         async let open = ear.open()
-        let scribe = try await Scribe(languages, names: names, reader: reader == nil ? nil : english)
+        let scribe = try await within(patience) { [languages, names, english = reader == nil ? nil : english] in try await Scribe(languages, names: names, reader: english) } late: { await $0.end() }
         self.scribe = scribe
         let taking = Task {
             for await written in scribe.written { self.wrote(written) }
@@ -84,7 +88,7 @@ public actor Listener: Listening {
             Task { await scribe.end() }
         }
         let sound = try await open
-        try await scribe.start()
+        try await within(patience) { try await scribe.start() }
         guard !closed else { return }
         report(.ready)
         // A microphone that goes away can take its sound with it without a word.
@@ -142,8 +146,9 @@ public actor Listener: Listening {
         reading = turns.time
         let sound = Array(kept[from..<to])
         Task(priority: .userInitiated) {
-            let words = try? await reader.read(sound)
+            let start = SuspendingClock.now, words = try? await reader.read(sound), took = start.duration(to: .now)
             self.reading = nil
+            self.turns.effort = took / .seconds(1)
             guard self.reader != nil else { return }
             guard let words else {
                 self.failures += 1
@@ -151,8 +156,8 @@ public actor Listener: Listening {
                 return
             }
             self.failures = 0
-            let start = part.lowerBound
-            self.tell(self.turns.read(words.map { ReadWord($0.text, from: start + $0.from, to: start + $0.to, sure: $0.sure) }, in: part))
+            let from = part.lowerBound
+            self.tell(self.turns.read(words.map { ReadWord($0.text, from: from + $0.from, to: from + $0.to, sure: $0.sure) }, in: part))
         }
     }
 
@@ -185,6 +190,26 @@ public actor Listener: Listening {
         if let time = turns.settle {
             turns.settle = nil
             scribe?.settle(until: time)
+        }
+    }
+}
+
+/// Nobody waits for ever for something of the system that may never answer. What still comes after that goes to `late`.
+func within<Value: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async throws -> Value, late: @escaping @Sendable (Value) async -> Void = { _ in }) async throws -> Value {
+    let isOver = OSAllocatedUnfairLock(initialState: false)
+    @Sendable func isFirst() -> Bool { isOver.withLock { over in defer { over = true }; return !over } }
+    return try await withCheckedThrowingContinuation { next in
+        let work = Task(priority: .userInitiated) {
+            do {
+                let value = try await work()
+                if isFirst() { next.resume(returning: value) } else { await late(value) }
+            } catch { if isFirst() { next.resume(throwing: error) } }
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            guard isFirst() else { return }
+            work.cancel()
+            next.resume(throwing: VoiceIssue.stopped)
         }
     }
 }
@@ -226,6 +251,7 @@ public final class FileEar: Ear, @unchecked Sendable {
     /// Called when the sound starts.
     public let opened: (@Sendable () -> Void)?
     private let samples: [Int16]
+    private let noise: Int16
     private let piece: Int
     private let speed: Double
     private let lock = NSLock()
@@ -239,8 +265,8 @@ public final class FileEar: Ear, @unchecked Sendable {
             ends.append(Double(samples.lastIndex { abs(Int($0)) > 300 } ?? 0) / 16_000)
         }
         samples += [Int16](repeating: 0, count: Int(silence * 16_000))
-        if noise > 0 { for index in samples.indices { samples[index] = samples[index].addingReportingOverflow(.random(in: -noise...noise)).partialValue } }
         self.samples = samples
+        self.noise = max(0, noise)
         self.ends = ends
         self.opened = opened
         self.piece = Int(piece * 16_000)
@@ -257,7 +283,7 @@ public final class FileEar: Ear, @unchecked Sendable {
                     // A microphone hands over a piece only once it has been spoken.
                     try? await Task.sleep(until: start + .seconds(Double(to) / 16_000 / speed), clock: .continuous)
                     if Task.isCancelled || lock.withLock({ isClosed }) { break }
-                    sink.yield(Array(samples[from..<to]))
+                    sink.yield(samples[from..<to].map { $0.addingReportingOverflow(.random(in: -noise...noise)).partialValue })
                 }
                 sink.finish()
             }

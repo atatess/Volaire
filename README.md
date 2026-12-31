@@ -1,10 +1,10 @@
 <p align="center"><img src="docs/images/hero.svg" alt="Volaire. Say it. Watch your Mac do it." width="100%"></p>
 
 <p align="center">
-<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/badge/release-0.17.2-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Latest release"></a>
+<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/badge/release-0.18.0-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Latest release"></a>
 <img src="https://img.shields.io/badge/macOS-14%2B-8b5cf6?style=for-the-badge&labelColor=110e33&logo=apple&logoColor=white" alt="macOS 14 or later">
 <img src="https://img.shields.io/badge/Swift-6-8b5cf6?style=for-the-badge&labelColor=110e33&logo=swift&logoColor=white" alt="Swift 6">
-<img src="https://img.shields.io/badge/dependencies-0-8b5cf6?style=for-the-badge&labelColor=110e33" alt="No dependencies">
+<img src="https://img.shields.io/badge/dependencies-1-8b5cf6?style=for-the-badge&labelColor=110e33" alt="One dependency">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Apache 2.0"></a>
 </p>
 
@@ -49,8 +49,8 @@ A tiny neural network on your Mac, 305 KB, makes the first guess in about **0.03
 | **12&nbsp;of&nbsp;14** | tasks right that it had never seen, one try each, median 13 s |
 | **39&nbsp;of&nbsp;40** | right on tasks we practised on |
 | **6&nbsp;of&nbsp;6** | spoken requests done on the real screen in the newest run, with **11 of 11** sentences between people left alone |
-| **3%** | of words misheard in hard English recordings, down from 24% with macOS dictation |
-| **0** | dependencies. 36,000 lines of Swift, 32,000 lines of tests |
+| **5%** | of words misheard in hard English recordings, down from 24% with macOS dictation. 3% with Parakeet |
+| **1** | library by others, for hearing, [in the repository](Vendor/TinyASR). 37,000 lines of Swift, 33,000 lines of tests |
 
 One Mac, few tasks, recorded computer voices. [What we measured, how, and what went wrong](docs/results.md)
 
@@ -99,7 +99,9 @@ If macOS still refuses after you allowed it, remove Volaire from the list in Sys
 <summary><b>Better hearing in English</b></summary>
 <br>
 
-Volaire can read English speech with [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), in the Core ML version by [FluidInference](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml). It is not part of the app and Volaire never downloads it. If FluidVoice or another app that uses FluidAudio has put it on your Mac, Volaire uses it. Without it, and for every other language, the dictation of macOS does the work.
+Volaire reads English speech with [TinyASR](https://github.com/dkaraush/tinyasr) ([Apache 2.0](Vendor/TinyASR/README.md)), a small open speech model that is part of the app. There is nothing to install.
+
+It hears even better with the larger [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), in the Core ML version by [FluidInference](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v2-coreml). Parakeet is not part of the app and Volaire never downloads it. If FluidVoice or another app that uses FluidAudio has put it on your Mac, Volaire uses it. For every other language, the dictation of macOS does the work.
 </details>
 
 ## How it works
@@ -122,10 +124,11 @@ Volaire can read English speech with [Parakeet TDT 0.6B v2](https://huggingface.
 
 Found a way around any of this? [Tell us privately](SECURITY.md).
 
-## Seven days, twelve releases
+## Seven days, thirteen releases
 
 | Version | What it learned |
 | --- | --- |
+| [**0.18**](https://github.com/atatess/Volaire/releases/tag/v0.18.0) · 31 Dec | Hears English well on every Mac, with nothing to install |
 | [**0.17.2**](https://github.com/atatess/Volaire/releases/tag/v0.17.2) · 31 Dec | Gets past an old entry in the permission list |
 | [**0.17.1**](https://github.com/atatess/Volaire/releases/tag/v0.17.1) · 31 Dec | The first one that can arrive by itself |
 | [**0.17**](https://github.com/atatess/Volaire/releases/tag/v0.17.0) · 30 Dec | Stops missing requests, keeps itself up to date |
@@ -149,6 +152,6 @@ The best help right now: try it on something strange and [tell us what broke](ht
 
 ## Thanks
 
-To OpenAI's Skydive for showing what a computer can feel like, to [SkyBench](https://github.com/0xtigerclaw/skybench) for a test anyone can repeat, and to NVIDIA and FluidInference for Parakeet on the Mac.
+To OpenAI's Skydive for showing what a computer can feel like, to [SkyBench](https://github.com/0xtigerclaw/skybench) for a test anyone can repeat, to [TinyASR](https://github.com/dkaraush/tinyasr) for hearing that fits into an app, and to NVIDIA and FluidInference for Parakeet on the Mac.
 
 [Apache License 2.0](LICENSE), for the code and not for the name “Volaire”. An independent project, not affiliated with OpenAI or Apple.

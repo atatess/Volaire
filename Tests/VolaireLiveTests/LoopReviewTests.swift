@@ -103,7 +103,7 @@ import os
     @Test func aDropOnAPlaceThatChangedIsHeldBack() async {
         let world = FakeWorld(), log = Log()
         world.set { $0.target = Target(app: "Finder", bundle: "com.apple.finder", role: "AXRow", names: ["a.pdf"]) }
-        let mind = FakeMind([.pause(.milliseconds(120)), .text("drag 20,20 250,150\n")], [.answer("ok")])
+        let mind = FakeMind([.until { world.state.news > 1 }, .pause(.milliseconds(120)), .text("drag 20,20 250,150\n")], [.answer("ok")])
         let pilot = pilot(mind, world, log)
         await pilot.request("move it")
         #expect(await eventually { mind.requests.count == 1 })
@@ -125,7 +125,7 @@ import os
     func aClickDoesNotLandOnTheRowThatTookThePlace(names: [String], painted: Double, clicks: Bool) async {
         let world = FakeWorld(), log = Log()
         world.set { $0.target = Self.row(names) }
-        let mind = FakeMind([.pause(.milliseconds(120)), .text("click 200,50 Release\n")], [.answer("ok")])
+        let mind = FakeMind([.until { world.state.news > 1 }, .pause(.milliseconds(120)), .text("click 200,50 Release\n")], [.answer("ok")])
         let pilot = pilot(mind, world, log)
         await pilot.request("choose Release")
         #expect(await eventually { mind.requests.count == 1 })
@@ -139,7 +139,7 @@ import os
     @Test func aFaintChangeHoldsNothingBack() async {
         let world = FakeWorld(), log = Log()
         world.set { $0.target = Self.row(["Copy"]) }
-        let mind = FakeMind([.pause(.milliseconds(120)), .text("click 200,50 Release\n")], [.answer("ok")])
+        let mind = FakeMind([.until { world.state.news > 1 }, .pause(.milliseconds(120)), .text("click 200,50 Release\n")], [.answer("ok")])
         let pilot = pilot(mind, world, log)
         await pilot.request("choose Release")
         #expect(await eventually { mind.requests.count == 1 })
@@ -321,7 +321,8 @@ final class SeeingWorld: World, @unchecked Sendable {
         await Pilot(model: "m", world: world, mind: mind.mind, report: log.add).request("two slides")
         #expect(await eventually(20) { mind.requests.count == 3 })
         let gap = hostTime() - (world.state.steps.last?.at ?? 0)
-        #expect(gap < 2 && !mind.text(2).contains("nothing changed"), "\(gap) s, told: \(mind.text(2))")
+        // The whole wait would take four.
+        #expect(gap < 3 && !mind.text(2).contains("nothing changed"), "\(gap) s, told: \(mind.text(2))")
         #expect(await eventually { log.ended })
     }
 

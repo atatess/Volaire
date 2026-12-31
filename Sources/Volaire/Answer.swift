@@ -122,6 +122,8 @@ enum Answer: Equatable {
         var mayCancel = false
         /// “Sipariş” in “Sipariş iadesini onayla”.
         var about: Set<String> = []
+        /// “Reserve met - Sell” and “Rezerve ürünü iade et” reserve nothing.
+        var isReserved = false
         /// What the button says it does: “delete” in “Delete post”, and both in “Sign and send”. Empty for “OK” and “Google Chrome”.
         var heads: Set<String> = []
 
@@ -164,26 +166,45 @@ enum Answer: Equatable {
                 turn = Answer.turns.first { words.starts(with: $0) && !($0 == ["cancel"] && parts.count > 1 && words.count > 1 && (beside.contains(words[1]) || words.dropFirst().prefix(3).contains("anytime"))) }
                     ?? (numbered.count < 5 ? undoing.first { !Answer.turns.contains($0) && ($0 != ["iptal"] && numbered.starts(with: $0) || numbered.suffix($0.count).elementsEqual($0)) && !($0 == ["iptal"] && words.contains("ücretsiz")) }
                         ?? words.last.flatMap { Answer.refusing.contains($0) ? [$0] : nil } : nil) ?? []
-                let places = all.indices.filter { all[$0].contains(#/^(cancel(l?(ed|ing|ations?))?|iptal.*|closing|ending|paus(e|ing)|(kapat|sil|sonlandır)m[aeı].*)$/#) }
+                let places = all.indices.filter { all[$0].contains(#/^(cancel(l?(ed|ing|ations?))?|iptal.*|closing|ending|paus(e|ing)|(kapat(ıl)?|sil(in)?|sonlandır(ıl)?|feshed(il)?)m[aeı].*)$/#) }
                 mayCancel = turn.isEmpty && !places.allSatisfy { Self.isExtra($0, of: all) }
                 if turn.isEmpty, !mayCancel { step.subtract(places.map { all[$0] }) }
             }
+            // “İade edilemez” and “satış fiyatı 20 TL” say how it is, and “free returns” what comes with it.
+            func isRemark(_ place: Int) -> Bool {
+                let next = place + 1 < words.count ? words[place + 1] : ""
+                return place > 0 && offered.contains(words[place - 1]) || words[place] == "return" && ["flight", "ticket", "trip", "journey"].contains(next) || next.contains(#/^((edil|yapıl|alın)[ae]?m[ae]z|edilebilir|yok|hakkı.*|fiyat.*|bedel.*|tutar.*|sözleşme.*|koşul.*|politika.*|garanti.*|price|policy|terms|conditions)$/#)
+            }
+            let isLed = split(button).first != words.first
+            func givesBack(_ place: Int) -> Bool {
+                // “Confirm sale” sells. “Flash sale - Reserve now” does not.
+                if words[place] == "sale" { return place == 0 ? isLed : settling.contains(words[place - 1]) || ["approve", "accept", "request", "the", "this", "my", "your"].contains(words[place - 1]) }
+                return (words[place].hasPrefix("iade") || words[place].hasPrefix("satış") || opposites.contains { $0[0].contains("pay") && $0[1].contains(words[place]) }) && !isRemark(place)
+            }
+            isReserved = words.indices.contains(where: givesBack)
             // “Order” is no word for what “Approve order refund” does, nor for “Order will be refunded. Confirm”.
             let isAbout = words.indices.map { place in
                 guard ["order", "purchase", "booking", "sipariş"].contains(words[place]), place + 1 < words.count else { return false }
-                return ["will", "is", "has", "to"].contains(words[place + 1]) || may.contains(words[place + 1]) || ["satış", "iade"].contains(where: words[place + 1].hasPrefix) || opposites.contains { $0[0].contains("pay") && $0[1].contains(words[place + 1]) }
+                // “Order 1234: End subscription” and “Sipariş iadesini onayla, sipariş no 1234” do something else with it.
+                if words[place + 1].allSatisfy(\.isNumber) || ["no", "nolu", "number", "numarası", "için", "total", "toplamı"].contains(words[place + 1]) {
+                    return words.indices.contains { givesBack($0) || deeds.contains(words[$0]) && !paying.contains(words[$0]) && (!passingOn.contains(words[$0]) || $0 > 0 && words[$0 - 1] == "geri") && !isRemark($0) }
+                }
+                return ["will", "is", "has", "to"].contains(words[place + 1]) || may.contains(words[place + 1]) || ["satış", "iade", "deletion", "termination"].contains(where: words[place + 1].hasPrefix) || opposites.contains { $0[0].contains("pay") && $0[1].contains(words[place + 1]) }
             }
             // “Fees may apply” and “14 gün içinde iade edilebilir” are notes beside what it does. They may be repeated, but only with all the rest.
             // What stands in front of a comma belongs to no “-ebilir” behind it.
             let ends = Set(parts.indices.map { words.count - parts[($0 + 1)...].reduce(0, +) - 1 })
-            var isNote = words.indices.map { $0 > 0 && may.contains(words[$0 - 1]) || $0 + 1 < words.count && !ends.contains($0) && words[$0 + 1].contains(#/.[ea]bilir$/#) }
+            var isNote = words.indices.map { $0 > 0 && may.contains(words[$0 - 1]) || $0 + 1 < words.count && words[$0] == "satış" && words[$0 + 1].hasPrefix("sözleşme") || $0 + 1 < words.count && !ends.contains($0) && words[$0 + 1].contains(#/.[ea]bilir$/#) }
             func doing() -> Set<String> { Self.heads(words.indices.filter { !isNote[$0] && !isAbout[$0] }.map { words[$0] }) }
             // “No refunds” and “14 gün iade hakkı” are notes too, beside a word for paying or cancelling. “Ücretsiz iade” alone is what it does.
-            let gives = words.indices.filter { words[$0].contains(#/^(refunds?|returns?|iade.*)$/#) && ($0 > 0 && (offered.contains(words[$0 - 1]) || ["day", "days", "gün"].contains(words[$0 - 1])) || $0 + 1 < words.count && given.contains(words[$0 + 1])) }
+            let gives = words.indices.filter { words[$0].contains(#/^(refunds?|returns?|iade.*)$/#) && ($0 > 0 && (offered.contains(words[$0 - 1]) || !ends.contains($0 - 1) && ["day", "days", "gün", "içinde"].contains(words[$0 - 1])) || $0 + 1 < words.count && given.contains(words[$0 + 1])) }
             if !gives.isEmpty {
                 let before = isNote
                 gives.forEach { isNote[$0] = true }
-                if !mayCancel, turn.isEmpty, doing().isDisjoint(with: paying) { isNote = before }
+                // “Siparişi onayla, 14 gün iade hakkı” orders. “Order - Refund” does not.
+                let front = Set(all.prefix(parts.first ?? 0)), end = ends.filter { $0 >= 0 }.min() ?? 0
+                let isOrder = parts.count > 1 && gives.allSatisfy { $0 > end } && !front.isDisjoint(with: bought) && !front.isDisjoint(with: settling)
+                if !mayCancel, turn.isEmpty, !isOrder, doing().isDisjoint(with: paying) { isNote = before }
             }
             let said = zip(words, isNote).filter { !$0.1 }.map(\.0), notes = Set(zip(words, isNote).filter(\.1).map(\.0)).subtracting(said)
             step.subtract(notes)
@@ -202,13 +223,17 @@ enum Answer: Equatable {
         private static func heads(_ words: [String]) -> Set<String> {
             // Turkish has the second verb at the end: “Hesabımı kapat ve verilerimi sil”.
             let places = words.indices.filter { deeds.contains(words[$0]) }, end = words.contains("ve") ? words.count - 1 : nil
-            return kin(of: Set(places.filter { $0 == places.first || $0 == end || ["and", "ve", "und", "to"].contains(words[$0 - 1]) }.map { words[$0] })).intersection(places.map { words[$0] })
+            // “Request refund” and “Give refund” are about the refund.
+            func isRefund(_ place: Int) -> Bool { words[place] == "refund" && words[..<place].suffix(3).contains(where: ["request", "give", "process", "claim"].contains) }
+            return kin(of: Set(places.filter { $0 == places.first || $0 == end || ["and", "ve", "und", "to"].contains(words[$0 - 1]) || isRefund($0) }.map { words[$0] })).intersection(places.map { words[$0] })
         }
 
         /// “Free cancellation”, “cancellation fee” and “cancel anytime” come with something else, and cancel nothing.
         private static func isExtra(_ place: Int, of words: [String]) -> Bool {
             // “Pay with Visa ending in 1234” ends nothing.
-            if words[place] == "ending", words[place...].dropFirst().prefix(2).contains(where: { $0.contains(#/^x*\d{4,5}$/#) }) { return true }
+            if words[place] == "ending", words[place...].dropFirst().drop(while: ["in", "with"].contains).first?.contains(#/^x*\d{4,5}$/#) == true { return true }
+            // Nor does “Sale ending today - Buy now”.
+            if words[place] == "ending", place > 0, ["sale", "offer", "deal", "discount"].contains(words[place - 1]) { return true }
             let next = place + 1 < words.count ? words[place + 1] : "", lead = words[..<place].reversed().drop { offered.contains($0) }.first ?? ""
             // “Confirm free cancellation” and “Ücretsiz iptali onayla” do cancel. “Confirm cancellation fee” does not.
             if ["confirm", "approve", "submit", "complete", "finalize", "request"].contains(lead) && !paid.contains(next) || words[place].hasPrefix("iptali") && ["onayla", "tamamla", "gönder"].contains(next) { return false }
@@ -223,7 +248,7 @@ enum Answer: Equatable {
             func isObject(_ word: String) -> Bool { !heads.isEmpty && !remitting.contains(name) && !heads.contains(word) && step.contains(word) && deeds.contains(word) }
             if zip(words, words.dropFirst()).contains(where: { isObject($0) && ["it", "that", "this", "them", "these", "those"].contains($1) || ["onu", "bunu", "şunu"].contains($0) && isObject($1) }) { return true }
             // “Order” is what “Submit sell order” is about, and nothing it does.
-            let what = step.subtracting(["order", "sipariş", "siparişi"])
+            let what = step.subtracting(["order", "sipariş", "siparişi"] + (isReserved ? ["reserve", "rezerve"] : []))
             // “Siparişi ver” places an order, and “siparişi” alone can be about any.
             let words = words.firstRange(of: ["siparişi", "ver"]) == nil ? words : words.map { $0 == "siparişi" ? "sipariş" : $0 }
             return !name.isEmpty && words.contains { word in
@@ -277,6 +302,8 @@ enum Answer: Equatable {
         // One answer for “Buy now”, “Place your order” and “Pay”. “Sell” is something else.
         if fits, !kin(of: asked.heads).isDisjoint(with: split(matter.aloud)) { return matter.aloud }
         if 1...4 ~= name.count { return "yes, " + name.joined(separator: " ") }
+        // “Sipariş ver, iade edilemez” is about paying, but “yes, pay it” would sound like the opposite of something in it.
+        if !fits, !kin(of: asked.heads).isDisjoint(with: split(matter.aloud)) { return name.count > 6 ? "Volaire, yes" : "yes, " + name.joined(separator: " ") }
         if ["log", "turn", "shut", "switch"].contains(head), let next = name.firstIndex(of: head).map({ $0 + 1 }), next < name.count { return "yes, \(head) \(name[next])" }
         return "yes, \(english(head) ?? head) it"
     }
@@ -356,7 +383,7 @@ enum Answer: Equatable {
 
     /// Words that say the same, English ones first. Two belong together when one line has both.
     private static let kin: [(english: [String], all: Set<String>)] = """
-        pay buy purchase order book reserve checkout / öde satın al sipariş kaufen bezahlen zahlen bestellen buchen pagar comprar payer acheter paga acquista betalen kopen
+        pay buy purchase order book reserve checkout / öde satın al sipariş rezerve kaufen bezahlen zahlen bestellen buchen pagar comprar payer acheter paga acquista betalen kopen
         send submit / gönder yolla at teslim senden absenden abschicken enviar envoyer invia
         post publish tweet share release / paylaş yayınla yayımla veröffentlichen posten publicar publier pubblica
         send post share / gönder paylaş
@@ -383,8 +410,8 @@ enum Answer: Equatable {
         rent / kirala mieten
         donate / bağışla spenden
         disable deactivate freeze / deactivation dondur
-        end terminate / termination bitir kündigen
-        sell / sat verkaufen
+        end terminate / termination bitir sonlandır feshet kündigen
+        sell liquidate / sat verkaufen
         refund return / iade
         withdraw / çek
         """.split(whereSeparator: \.isNewline).map { line in
@@ -423,7 +450,7 @@ enum Answer: Equatable {
     private static let deeds: Set<String> = {
         let words = phrases.filter { $0.words.count == 1 }.map { $0.words[0] } + opposites.flatMap { $0.flatMap(\.self) } + kin.flatMap(\.all) + list("""
             change|switch|turn|make|unsubscribe|revoke|block|unblock|report|unfriend|unpublish|unshare|restore|replace|overwrite|revert|shut|restart|edit|modify|track|view|hide|archive|downgrade
-            charge|bid|trade|swap|exchange|deposit|convert|claim|redeem|vote|sign|exit|log|deploy|request|squash|rebase|enable|trust|accept|tip|upgrade|renew|join|değiştir|çık|ayrıl|imzala|takip
+            charge|bid|trade|swap|exchange|deposit|convert|claim|redeem|vote|sign|exit|log|deploy|request|squash|rebase|void|reverse|annul|enable|trust|accept|tip|upgrade|renew|join|değiştir|çık|ayrıl|imzala|takip
             """).map { $0[0] }
         // “Approve” is only a yes, “cancel” can be meant for Volaire, and “sale” or “private” do not say what happens.
         return Set(words).subtracting(["on", "off", "kabul", "sale", "withdrawal", "public", "private", "gizli"]).subtracting(reserved).subtracting(single(agreements))
@@ -435,7 +462,7 @@ enum Answer: Equatable {
         ("allow|grant|share|invite|paylaş", "stop|deny|revoke|block|remove|decline|reject|durdur|engelle|reddet|kaldır"),
         ("add|install|update|follow|connect|join|subscribe|ekle|kur|yükle|güncelle", "remove|uninstall|delete|cancel|leave|end|kaldır|sil|iptal"),
         ("open|on|enable|start|aç|başlat|etkinleştir", "close|off|disable|stop|end|kapat|durdur|bitir"),
-        ("buy|purchase|pay|order|book|subscribe|öde|satın|sipariş|abone", "sell|sale|refund|return|chargeback|withdraw|withdrawal|sat|satış|satışı|satışa|iade|iadeyi|çekme|çekmeyi|çekim|çekimi"),
+        ("buy|purchase|pay|order|book|reserve|subscribe|öde|satın|sipariş|rezerve|abone", "sell|sale|refund|return|chargeback|withdraw|withdrawal|sat|satış|satışı|satışa|iade|iadeyi|çek|çekme|çekmeyi|çekim|çekimi"),
         ("share|post|publish|public|paylaş|yayınla", "private|unpublish|gizli"),
     ].map { [Set(list($0).flatMap(\.self)), Set(list($1).flatMap(\.self))] }
     /// In front of a name, these turn around what follows.
@@ -457,9 +484,13 @@ enum Answer: Equatable {
         fee|fees|insurance|protection|cover|coverage|policy|terms|conditions|anytime|any|whenever|later|for|until|before|within|up|possible|available|included|not|soon
         ücreti|ücretini|sigortası|sigortasını|koşulları|koşullarını|politikası|politikasını|hakkı|hakkını|garantisi|yok|mümkün|edilebilir|edilemez|edebilirsin|edebilirsiniz
         """))
+    /// “Confirm order” and “Ödeme yap” pay, whatever is noted behind them.
+    private static let bought: Set = ["order", "purchase", "booking", "payment", "sipariş", "siparişi", "siparişimi", "ödeme", "ödemeyi", "rezervasyon", "rezervasyonu", "rezervasyonumu"]
+    private static let settling: Set = ["confirm", "complete", "place", "submit", "finish", "make", "onayla", "tamamla", "ver", "yap", "gönder", "bitir"]
+    private static let passingOn: Set = ["confirm", "approve", "complete", "place", "submit", "send", "onayla", "tamamla", "ver", "yap", "gönder"]
     /// What somebody pays for: “Confirm cancellation fee”.
     private static let paid: Set = ["fee", "fees", "insurance", "protection", "cover", "coverage", "policy", "terms", "conditions"]
-    private static let given: Set = ["policy", "available", "possible", "included", "hakkı", "hakkıyla", "garantisi", "koşulları", "yok"]
+    private static let given: Set = ["within", "policy", "available", "possible", "included", "hakkı", "hakkıyla", "garantisi", "koşulları", "yok"]
     /// Turkish says it at the end of the last word: “İzin verme”, “Kaydetme”.
     private static let refusing: Set = ["verme", "etme", "kaydetme", "gönderme", "silme", "paylaşma"]
     /// A yes that is nothing else.

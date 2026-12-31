@@ -354,6 +354,23 @@ private func hear(_ read: String?, _ readSure: Double, _ dictation: String?, _ s
     #expect(room.windows.count == count)
 }
 
+/// The one that comes with Volaire needs 0.2 s for a sentence of ten seconds. Five times a second would keep a core busy all the time.
+@Test func aSlowReaderGetsPausesButNotAtTheEnd() {
+    func times(_ effort: Double) -> (talking: Int, last: Double) {
+        var room = Room()
+        room.turns.effort = effort
+        room.play(0.5, -70)
+        for _ in 0..<5 { room.say("one two three four five six seven") }
+        let talking = room.windows.count, end = room.turns.time
+        room.play(2, -70)
+        return (talking, (room.windows.last?.upperBound ?? 0) - end)
+    }
+    let quick = times(0.03), slow = times(0.2), stuck = times(5)
+    #expect(quick.talking > 35 && (10...14).contains(slow.talking) && stuck.talking > 7, "\(quick) \(slow) \(stuck)")
+    // What was said last is read as soon as it is quiet, however long that takes.
+    #expect(quick.last == slow.last && quick.last > 0.1 && quick.last < 0.3, "\(quick) \(slow)")
+}
+
 @Test func dictationTakesOverFromAReaderThatFails() {
     var turns = Turns(reader: 0), heard: [Heard] = []
     func play(_ seconds: Double, _ level: Double) { for _ in 0..<Int((seconds / 0.02).rounded()) { heard += turns.sound(level, lasting: 0.02) } }
@@ -512,3 +529,40 @@ private final class Tired: Reads, @unchecked Sendable {
     let ends = heard.withLock { $0 }.compactMap { if case .ended(let words) = $0 { words.text } else { nil } }
     #expect(ends.count == 2 && ends.first?.lowercased() == "draw me a path from b to v2, the most efficient path." && ends.last?.contains("Volaire") == true, "\(ends)")
 }
+
+private let speech = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../Resources/Speech")
+
+/// It comes with Volaire, so every Mac has it.
+@Test(.enabled(if: SpokenFile.isPossible)) func theSmallReaderHearsEnglishAndNothingElse() async throws {
+    let reader = try TinyReader(speech)
+    #expect(try await reader.read([]).isEmpty)
+    #expect(try await reader.read([Int16](repeating: 0, count: 16_000)).isEmpty)
+    var random = SystemRandomNumberGenerator()
+    #expect(try await reader.read((0..<48_000).map { _ in Int16.random(in: -900...900, using: &random) }).isEmpty)
+    let sound = try FileEar.read(SpokenFile("Draw me a path from B to V2, the most efficient path.", voice: "Daniel").url)
+    let words = try await reader.read(sound)
+    #expect(words.map(\.text).joined(separator: " ").lowercased() == "draw me a path from b to v2, the most efficient path.")
+    #expect(zip(words, words.dropFirst()).allSatisfy { $0.from < $1.from && $0.to <= $1.from + 0.09 } && words.allSatisfy { $0.sure >= 0.7 && $0.sure <= 1 })
+    // In the middle of a sentence, nothing says that it is over.
+    let half = try await reader.read(Array(sound.prefix(24_000)))
+    #expect(!half.isEmpty && half.last?.text.hasSuffix(".") == false, "\(half)")
+    // Another language is left to dictation.
+    if SpokenFile.voices.contains("Yelda") { #expect(try await reader.read(FileEar.read(SpokenFile("Takvimi aç ve yarın ne olduğunu söyle", voice: "Yelda").url)).isEmpty) }
+    // Longer than it takes at once: only the end counts, as with the other one.
+    #expect(try await reader.read(sound + [Int16](repeating: 0, count: Reader.longest)).isEmpty)
+}
+
+@Test func aDamagedSmallReaderIsRefused() throws {
+    let files = FileManager.default, home = speech, folder = files.temporaryDirectory.appending(path: "volaire-small-\(UUID().uuidString)")
+    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: folder) }
+    #expect(throws: (any Error).self) { try TinyReader(folder) }
+    let whole = try Data(contentsOf: home.appending(path: "English.tzf"), options: .alwaysMapped)
+    try files.copyItem(at: home.appending(path: "Voice.onnx"), to: folder.appending(path: "Voice.onnx"))
+    for bad in [Data(), Data("no model".utf8), whole.prefix(1_000_000), whole.prefix(whole.count - 1)] {
+        try bad.write(to: folder.appending(path: "English.tzf"))
+        #expect(throws: (any Error).self, "\(bad.count)") { try TinyReader(folder) }
+    }
+}
+
+@Test func somebodyAlwaysReadsEnglish() async { #expect(await Reader.loaded() != nil) }

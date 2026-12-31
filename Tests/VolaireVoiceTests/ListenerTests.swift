@@ -122,6 +122,32 @@ import Testing
     await #expect(throws: VoiceIssue.self) { try await Listener([Locale(identifier: "tlh")], ear: try FileEar([], silence: 1)) { _ in }.run() }
 }
 
+/// Something of the system may never answer. Nobody waits for that, and what it brings later is cleared away.
+@Test func nobodyWaitsForEver() async throws {
+    let late = OSAllocatedUnfairLock(initialState: 0), (answer, brings) = AsyncStream.makeStream(of: Int.self)
+    await #expect(throws: VoiceIssue.stopped) {
+        _ = try await within(0.05) {
+            // Being called off does not impress it.
+            await Task.detached { await answer.first { _ in true } }.value ?? 0
+        } late: { value in late.withLock { $0 = value } }
+    }
+    #expect(late.withLock { $0 } == 0)
+    brings.yield(7)
+    for _ in 0..<1000 where late.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(late.withLock { $0 } == 7)
+    #expect(try await within(30) { 3 } == 3)
+    await #expect(throws: VoiceIssue.microphone) { try await within(30) { throw VoiceIssue.microphone } }
+}
+
+/// `stopped` is what makes it try again.
+@available(macOS 26, *)
+@Test func aRecogniserThatDoesNotGetReadyIsGivenUp() async throws {
+    guard await Scribe.isReady(Locale(identifier: "en-US")) else { return }
+    let heard = OSAllocatedUnfairLock(initialState: 0)
+    await #expect(throws: VoiceIssue.stopped) { try await Listener([Locale(identifier: "en-US")], ear: try FileEar([], silence: 1), patience: 0) { _ in heard.withLock { $0 += 1 } }.run() }
+    #expect(heard.withLock { $0 } == 0)
+}
+
 struct SpokenFile {
     static let isPossible = FileManager.default.isExecutableFile(atPath: "/usr/bin/say")
     let url: URL
@@ -139,10 +165,17 @@ struct SpokenFile {
 
     init(_ text: String, voice: String = "Samantha") throws {
         url = Self.folder.appending(path: "\(UUID().uuidString).wav")
-        let say = Process()
-        say.executableURL = URL(filePath: "/usr/bin/say")
-        say.arguments = ["-v", voice, "-o", url.path, "--data-format=LEI16@16000", text]
-        try say.run()
-        say.waitUntilExit()
+        // Now and then it hangs for ever. Then it is ended and asked again.
+        for _ in 0..<3 {
+            let say = Process(), start = Date()
+            say.executableURL = URL(filePath: "/usr/bin/say")
+            say.arguments = ["-v", voice, "-o", url.path, "--data-format=LEI16@16000", text]
+            try say.run()
+            while say.isRunning, start.timeIntervalSinceNow > -20 { Thread.sleep(forTimeInterval: 0.01) }
+            guard say.isRunning else { return }
+            say.terminate()
+            say.waitUntilExit()
+        }
+        throw CocoaError(.executableRuntimeMismatch)
     }
 }

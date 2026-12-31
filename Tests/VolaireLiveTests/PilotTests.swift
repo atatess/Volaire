@@ -95,7 +95,7 @@ struct PilotTests {
 
     @Test func aClickOnAChangedPlaceIsDropped() async {
         let world = FakeWorld(), log = Log()
-        let mind = FakeMind([.pause(.milliseconds(120)), .text("click 100,50 Open\ntype x\n")], [.text("done ok")])
+        let mind = FakeMind([.until { world.state.news > 1 }, .pause(.milliseconds(120)), .text("click 100,50 Open\ntype x\n")], [.text("done ok")])
         let pilot = pilot(mind, world, log)
         await pilot.request("go")
         #expect(await eventually { mind.requests.count == 1 })
@@ -107,7 +107,7 @@ struct PilotTests {
 
     @Test func aChangeElsewhereDoesNotStopAClick() async {
         let world = FakeWorld(), log = Log()
-        let mind = FakeMind([.pause(.milliseconds(120)), .text("click 100,50 Open\n")], [.text("done ok")])
+        let mind = FakeMind([.until { world.state.news > 1 }, .pause(.milliseconds(120)), .text("click 100,50 Open\n")], [.text("done ok")])
         let pilot = pilot(mind, world, log)
         await pilot.request("go")
         #expect(await eventually { mind.requests.count == 1 })
@@ -118,7 +118,7 @@ struct PilotTests {
 
     @Test func typingStopsWhenAnotherAppComesForward() async {
         let world = FakeWorld(), log = Log()
-        let mind = FakeMind([.pause(.milliseconds(120)), .text("type secret plan\n")], [.text("done ok")])
+        let mind = FakeMind([.until { world.state.front == 200 }, .pause(.milliseconds(120)), .text("type secret plan\n")], [.text("done ok")])
         let pilot = pilot(mind, world, log)
         await pilot.request("go")
         #expect(await eventually { mind.requests.count == 1 })

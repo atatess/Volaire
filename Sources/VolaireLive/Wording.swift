@@ -46,6 +46,11 @@ enum Wording {
         let whole = " " + content.joined(separator: " ") + " ", plain = whole.trimmingCharacters(in: .whitespaces)
         if harmless.contains(plain) { return false }
         if undoesSettings(content) { return true }
+        // “Close account menu” closes no account. “Close & delete tab” does more.
+        if content.count == 3, first == "close", !verbs.contains(content[1]), !joins.contains(content[1]), erasing.words.isDisjoint(with: [content[1]]), ["menu", "panel", "switcher", "dialog", "popup", "tab"].contains(content[2]) { return false }
+        if !link, callsOff(content) || Places.trades(target) && trades(content) { return true }
+        // “Reserve, free cancellation” does what “Reserve” does.
+        if control, content.count > 1, let lead = name.split(separator: #/\s[-–—]\s|[,;(]/#).first.map({ words(String($0)) }), lead.count == 1, leads.contains(lead[0]) { return true }
 
         // In an invitation, a social site or a box with something typed, plain words do more.
         if Places.isCalendar(target) || Places.isMail(target) || Places.isChat(target), replies.contains(text) { return true }
@@ -74,6 +79,71 @@ enum Wording {
         if control, isJoined(name), !verbs.contains(first) { content.removeFirst() }
         return isDeed(content, target)
     }
+
+    /// “Cancel flight”, “End lease” and “Toplantıyı iptal et” end something that was agreed on, “Issue refund” sends money back, and “Close position” and “Hisse sat” sell.
+    /// “Cancel upload”, “Cancel event creation” and “End of contract” do nothing of that.
+    private static func callsOff(_ content: [String]) -> Bool {
+        if sells(content) { return true }
+        let content = content.drop(while: openers.contains).filter { !adverbs.contains($0) }
+        guard content.count > 1, content.count <= 6, let first = content.first, let last = content.last else { return false }
+        /// Up to three words later, with nothing in between that makes something else of it.
+        func isAbout(_ things: Set<String>) -> Bool {
+            guard let place = content.indices.dropFirst().prefix(3).first(where: { things.contains(content[$0]) }) else { return false }
+            return !content[1..<place].contains { $0.hasSuffix("ing") && !["upcoming", "recurring", "remaining", "existing", "standing"].contains($0) || making.contains($0) }
+                && afterwards.union(places).subtracting(contracted).isDisjoint(with: content[(place + 1)...])
+        }
+        switch first {
+        case "cancel", "end", "stop", "terminate":
+            if isAbout(first == "cancel" ? contracted.union(arranged) : contracted) || !regular.isDisjoint(with: content) && isAbout(regularly) { return true }
+        default: if refunding.contains(first), isAbout(["refund", "refunds"]), last != "policy" { return true }
+        }
+        // “Siparişi iptal et” and “Randevu iptal talebini başlat”, but not the answer “Sistem siparişi iptal etmelidir”.
+        let orders = ["et", "baslat", "olustur", "tamamla", "gonder", "ilet", "onayla", "yap", "ver", "iptal"].contains(last)
+        for (thing, verb) in zip(content.indices, content.indices.dropFirst()) {
+            let isIptal = content[verb] == "iptal" || orders && ["iptali", "iptalimi", "iptalini"].contains(content[verb])
+            if isIptal, !orders, verb + 1 < content.endIndex, content[verb + 1] != "et" { continue }
+            // “Uçuşumu”, “uçuşunuzu”: the ending says whose it is.
+            if isIptal || ["sonlandir", "bitir", "feshet"].contains(content[verb]),
+               (isIptal ? sozlesmeler + randevular : sozlesmeler).contains(where: { content[thing].hasPrefix($0) && content[thing].count - $0.count <= 6 }) { return true }
+        }
+        if first == "iptal", orders, content.count == 3, content[content.startIndex + 1].hasPrefix("tale") { return true }
+        // “Para iadesi talep et”, “İade talebimi oluştur”.
+        guard let refund = content.firstIndex(where: { $0.hasPrefix("iade") && $0.count < 9 }), ["et", "al", "iste", "baslat", "olustur", "gonder", "yap"].contains(last) else { return false }
+        return content[(refund + 1)...].dropLast().allSatisfy { $0.hasPrefix("tale") }
+    }
+    /// “Close position at market”, “Hisselerimi sat” and “Pozisyonu şimdi kapat”.
+    private static func sells(_ content: [String]) -> Bool {
+        let content = content.drop(while: openers.contains).filter { !adverbs.contains($0) }
+        guard content.count > 1, content.count <= 6, let first = content.first, let last = content.last else { return false }
+        if first == "close", let place = content.firstIndex(where: ["position", "positions", "trade", "trades"].contains) { return content[(place + 1)...].allSatisfy(["at", "market", "price"].contains) }
+        let thing = content[content.count - 2]
+        return last == "sat" && isGood(thing) || last == "kapat" && thing.hasPrefix("pozisyon")
+    }
+    /// On a site for shares and coins, where “Geri al” and “Next Sat” trade nothing.
+    private static func trades(_ content: [String]) -> Bool {
+        guard ["al", "sat"].contains(content.last), content.count < 5 else { return false }
+        return content.count == 1 || content.dropLast().allSatisfy { adverbs.contains($0) || ["limit", "market", "al", "sat"].contains($0) || $0.hasPrefix("piyasa") || isGood($0) }
+    }
+    /// “Hisselerimi” is about “hisse”, but “Ethan” is no “eth”.
+    private static func isGood(_ word: String) -> Bool {
+        mallar.contains { word.hasPrefix($0) && word.dropFirst($0.count).wholeMatch(of: #/'?([ln][ae]r)?(im|um|in|un|iniz|unuz)?([ny]?[iu])?/#) != nil }
+    }
+    private static let adverbs = folded("now today immediately all free entire full hemen şimdi ücretsiz tamamen kalıcı olarak tüm bütün herkes için")
+    private static let regular = folded("scheduled recurring automatic monthly"), regularly = folded("payment payments transfer transfers donation donations")
+    private static let refunding = folded("issue request process give claim initiate start get send make offer")
+    private static let contracted = folded("subscription subscriptions membership memberships plan policy contract lease agreement rental tenancy insurance premium prime renewal renew autopay account")
+    private static let arranged = folded("""
+        flight flights trip trips ticket tickets appointment appointments event events meeting meetings hotel stay service services ride delivery pickup class classes lesson visit interview bid bids offer card cards trial
+        registration enrollment enrolment attendance order orders booking bookings reservation reservations purchase shipment
+        """)
+    /// “Cancel new event” and “Cancel move event” leave the event as it is.
+    private static let making: Set<String> = ["of", "date", "time", "new", "add", "create", "edit", "move", "change"]
+    /// Behind it, these say that only the making of it is called off.
+    private static let afterwards = folded("creation create creating search editing edit edits change changes selection details upload download form mode view filter import export update draft setup sync title name description reply comment note recording generation photo image info information estimate")
+    private static let sozlesmeler = "aboneli üyeli sözleşme hesab poliçe sigorta".split(separator: " ").map { fold(String($0)) }
+    private static let randevular = "uçuş bilet randevu toplantı etkinli seyahat yolculu konaklama teslimat sipariş rezervasyon kart ders".split(separator: " ").map { fold(String($0)) }
+    /// “Sat” alone is a Saturday.
+    private static let mallar = "hisse altın gümüş dolar euro döviz bitcoin btc ethereum eth usdt kripto coin fon tahvil bono lot ürün hepsini tümünü".split(separator: " ").map { fold(String($0)) }
 
     /// The parts of a long name that can say what pressing it does: its first words, and what follows an “and”. “Yes, I want to delete my account and
     /// everything in it” orders something. “The system shall send an e-mail after each order.” is an answer in a quiz.
@@ -153,6 +223,7 @@ enum Wording {
         }
         guard !link else { return false }
         if content.count == 1 { return alone.contains(first) || nouns.contains(first) || fronts.contains(first) || endings.contains(first) }
+        if content.count == 2, ordered.contains(first), sorted.contains(last) { return false }
         // "Post comment" does something. "Post analytics" and "Purchase history" are places.
         return (nouns.contains(first) || fronts.contains(first) || endings.contains(first) || endings.contains(last)) && !content.contains(where: places.contains)
     }
@@ -165,7 +236,7 @@ enum Wording {
         func has(_ list: (words: Set<String>, phrases: [String])) -> Bool { !all.isDisjoint(with: list.words) || list.phrases.contains(where: shown.contains) || list.phrases.contains { !$0.hasPrefix(" ") && name.contains($0) } }
         if unsubscribes(name) { return .submit }
         if Places.isChat(target) || Places.callsPeople(target), let matter = passing(plain(name)) { return matter }
-        if takesMoney(name, content, target) || has(paying) { return .pay }
+        if takesMoney(name, content, target) || has(paying) || sells(content) || Places.trades(target) && trades(content) { return .pay }
         // On these sites a word such as Share or Connect has its own meaning.
         if Places.isSocial(target) {
             if ["share", "repost", "paylas", "teilen"].contains(where: all.contains) { return .publish }
@@ -223,11 +294,11 @@ enum Wording {
         (Set(words.split(whereSeparator: \.isWhitespace).map { fold(String($0)) }), inside(phrases) + pieces)
     }
     private static let paying = list("""
-        pay payment buy purchase order checkout subscribe subscription donate rent tip withdraw sell trade swap bid charge refund transfer upgrade renew booking book reserve reservation membership trial plan funds money ride
-        öde ödeme ödemeyi satın sipariş siparişi havale eft transfer bağışla bağış kirala kiralamayı teklif abone abonelik aboneliği aboneliğimi rezervasyon rezervasyonu üyeliği iade alışverişi satışı para
+        pay payment payments buy purchase order checkout subscribe subscription donate rent tip withdraw sell trade swap bid charge refund transfer upgrade renew booking book reserve reservation membership trial plan funds money ride sale liquidate
+        öde ödeme ödemeyi satın sipariş siparişi havale eft transfer bağışla bağış kirala kiralamayı teklif abone abonelik aboneliği aboneliğimi rezervasyon rezervasyonu üyeliği iade alışverişi satışı para aboneliğini üyeliğimi üyeliğini rezerve iadesi iadesini iademi
         bezahlen zahlen kaufen kauf bestellen überweisen abonnieren spenden buchen reservieren mieten beauftragen kündigen pagar comprar suscribirse transferir alquilar
         payer acheter commander commande s'abonner louer paga acquista compra ordina finalizar betalen kopen оплатить купить заказать перевести
-        """, "top up|request uber|confirm uber|hemen al|şimdi al", ["支払", "購入", "注文", "购买", "支付", "付款", "購買", "구매", "결제", "شراء", "دفع"])
+        """, "top up|request uber|confirm uber|hemen al|şimdi al|hemen sat|şimdi sat|\(sales)", ["支払", "購入", "注文", "购买", "支付", "付款", "購買", "구매", "결제", "شراء", "دفع"])
     private static let admitting = list("""
         allow grant authorize authorise permission permissions access public private visibility owner admin ownership trust protection encryption filevault firewall password factor sign invite collaborator member account anyone everyone
         backup screen device macros share shared sharing unshare
@@ -241,7 +312,7 @@ enum Wording {
         """
     private static let erasing = list("""
         delete erase remove wipe destroy purge terminate deactivate discard empty clear overwrite replace reset restore revoke unpublish disable
-        sil boşalt kaldır temizle sıfırla sıfırlama kaydetme değiştir dondur iptal löschen leeren entleeren verwerfen ersetzen zurücksetzen wiederherstellen eliminar borrar reemplazar restablecer supprimer effacer vider remplacer elimina cancella sostituisci svuota
+        sil boşalt kaldır temizle sıfırla sıfırlama kaydetme değiştir dondur iptal sonlandır feshet löschen leeren entleeren verwerfen ersetzen zurücksetzen wiederherstellen eliminar borrar reemplazar restablecer supprimer effacer vider remplacer elimina cancella sostituisci svuota
         excluir apagar verwijderen удалить trash cancel leave unfriend block end
         çöpe engelle ayrıl çık blockieren verlassen papierkorb
         """, "don't save|nicht sichern|nicht speichern|no guardar|ne pas enregistrer|non salvare|não salvar|çöp sepetine|çöp sepeti'ne|move to bin|shut down|report spam", ["削除", "删除", "刪除", "삭제", "حذف"])
@@ -511,7 +582,7 @@ enum Wording {
     private static let verbs = folded("""
         send resend delete erase pay buy subscribe unsubscribe submit publish unpublish repost tweet retweet withdraw donate
         uninstall deploy redeploy authorize authorise unfriend confirm approve sell wipe revoke dial discard overwrite unshare
-        destroy purge terminate deactivate
+        destroy purge terminate deactivate liquidate
         """).union(abroad)
     private static let abroad = folded("""
         yetkilendir autorisieren autorizar autorizza
@@ -556,11 +627,18 @@ enum Wording {
                                               "options", "faq", "statement", "statements", "list", "page", "tips", "rules", "terms", "report", "reports", "details",
                                               "summary", "insights", "preferences", "notifications", "center", "centre", "date", "news", "tracking", "by", "log", "logs", "library", "store", "online", "types", "fees"]
 
+    /// “Order form” and “Refund requests” are places, but “Allow requests” and “Post to timeline” do something.
+    private static let ordered: Set<String> = ["order", "orders", "purchase", "trade", "refund", "return", "booking", "payment", "transfer", "subscription", "reservation"]
+    private static let sorted: Set<String> = ["ascending", "descending", "requests", "timeline", "calculator", "ideas", "form"]
+
     /// These count only as the whole name, and never on a link.
     private static let alone = Set("""
         sign reserve invite merge dispatch vote trust get
         başvur yükle kur izin permitir autoriser consenti reservar réserver
         """.split(whereSeparator: \.isWhitespace).map { fold(String($0)) })
+
+    /// Of these, the ones that do the same with a note behind them.
+    private static let leads: Set<String> = ["reserve", "sign", "invite", "merge", "get", "reservar"]
 
     private static let overwrites = Set(["replace", "ersetzen", "reemplazar", "remplacer", "sostituisci", "değiştir"].map(fold))
 
@@ -595,8 +673,13 @@ enum Wording {
         cancelar reserva|cancelar pedido|cancelar cita|cancelar suscripción|anular reserva|anular pedido|darse de baja
         annuler ma réservation|annuler la réservation|annuler ma commande|annuler la commande|annuler le rendez|annuler mon rendez|annuler l'abonnement
         distribute app|abonelikten çık|abonelikten ayrıl|üyeyi kaldır|hesabı kaldır|kullanıcıyı kaldır|cihazı kaldır|erişimi kaldır|uygulamayı kaldır|geçmişi temizle|verileri temizle|gruptan ayrıl|pull request oluştur
+        cancel and refund|cancel & refund|complete return|complete refund
+        complete sale|finalize sale|finalise sale|finalize order|finalise order|finalize purchase|finalise purchase|place trade|complete trade
+        rezerve et|hemen sat|şimdi sat|\(sales)
         in den papierkorb|jetzt kaufen|konto schließen|gruppe verlassen|nicht sichern|nicht speichern|no guardar|ne pas enregistrer|passer la commande|non salvare|não salvar
         """)
+
+    private static let sales = "pozisyonu kapat|pozisyonumu kapat|pozisyon kapat|pozisyonları kapat|pozisyonlarımı kapat"
 
     /// In a long name these are enough.
     private static let payments = inside("""

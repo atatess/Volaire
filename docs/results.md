@@ -94,6 +94,7 @@ On a Mac that is busy, dictation can be seconds late, and Parakeet, which only k
 | --- | ---: |
 | Dictation of macOS | 23.9% |
 | Whisper medium.en, for comparison | 3.7% |
-| Parakeet with the names from dictation, as in Volaire | **2.6 to 3.8%** |
+| TinyASR with the names from dictation, in 0.18 on every Mac | **5%** |
+| Parakeet with the names from dictation, if it is on the Mac | **2.6 to 3.8%** |
 
-Most of the gain is in poor sound. Without the recordings from far away, dictation got about 9% wrong. Turkish is read by dictation.
+Most of the gain is in poor sound. Without the recordings from far away, dictation got about 9% wrong. Turkish is read by dictation. These were computer voices, and a person at a real microphone is harder.

@@ -225,7 +225,7 @@ import Testing
     func aPlaceThatChangedIsFineWhenTheNamedThingIsThere(label: String, name: String, runs: Bool) async {
         let world = FakeWorld(), log = Log()
         world.set { $0.target = Target(pid: 100, app: "TextEdit", bundle: "com.apple.TextEdit", role: "AXTextField", names: [name]) }
-        let mind = FakeMind([.pause(.milliseconds(400)), .text("click 40,50 \(label)\n")], [.answer("ok")])
+        let mind = FakeMind([.until { world.state.news > 1 }, .pause(.milliseconds(400)), .text("click 40,50 \(label)\n")], [.answer("ok")])
         await pilot(mind, world, log).request("name it")
         #expect(await eventually { mind.requests.count == 1 })
         world.repaint([(CGRect(x: 0, y: 0, width: 120, height: 120), 0xFFFF_FFFF)])

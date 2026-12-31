@@ -96,6 +96,9 @@ import VolaireTransport
             }
         }
 
+        /// What Volaire was doing comes to nothing.
+        func fail() { voice.workEnded(.failed, led: false) }
+
         func hasHeard(_ word: String) -> Bool { heard.contains { "\($0)".contains(word) } }
     }
 

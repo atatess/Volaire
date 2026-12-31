@@ -497,7 +497,7 @@ struct MandateTests {
 
     @Test func aStepTheMacRefusedGivesTheWishBack() async {
         let world = Self.displays(), log = Log()
-        let mind = FakeMind([.text(Self.tone + "\n")], [.pause(.milliseconds(60)), .text(Self.tone + "\n")], [.answer("Done.")])
+        let mind = FakeMind([.text(Self.tone + "\n")], [.until { world.state.fails == nil }, .pause(.milliseconds(60)), .text(Self.tone + "\n")], [.answer("Done.")])
         let pilot = pilot(mind, world, log, aside: FakeMind([Self.wish]))
         world.set { $0.fails = .offscreen }
         await pilot.request(Self.words)

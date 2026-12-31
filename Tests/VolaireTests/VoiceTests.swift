@@ -269,6 +269,20 @@ import os
         #expect(!takes("Yes, refund it", "14 gün iade hakkı. Bileti satın al") && !takes("Yes, refund it", "Confirm cancellation, no refund"))
         #expect(Answer.read("Yes, share it", to: "Press “Confirm closing account” in Shop?", .access) == nil && Answer.aloud(.access, "Press “Confirm closing account” in Shop?") == "yes, closing account")
         #expect(Answer.aloud(.pay, "Press “14 gün iade hakkı. Bileti satın al” in Shop?") == "yes, pay")
+        // A note about giving back, and a contract about the sale, do not turn an order into a refund.
+        for name in ["Siparişi onayla, 14 gün iade hakkı", "Ödeme yap, 14 gün iade hakkı", "Sipariş ver, 14 gün içinde iade", "Siparişi onayla (mesafeli satış sözleşmesi)", "Confirm order - refund available until May 5", "Sale ending today - Buy now",
+                     "Refund within 5 days - Place order", "Rezerve et - sale ending soon", "Confirm order 1234", "Sipariş 1234 öde", "Order total $20 - Pay now", "Order 1234. Submit order",
+                     "Sipariş no 1234, iade edilemez, öde", "Sipariş 1234, satış fiyatı 20 TL, öde", "Rezerve et, iade edilemez", "Reserve return flight", "Reserve now, free returns", "Flash sale - Reserve now"] {
+            #expect(Answer.aloud(.pay, "Press “\(name)” in Shop?") == "yes, pay" && takes("Yes, pay", name) && !takes("Yes, refund it", name) && !takes("Yes, sell it", name), "\(name)")
+        }
+        for name in ["Order - Refund", "Confirm order deletion", "Confirm ending contract 48213", "Aboneliğin sonlandırılmasını onayla", "Hesabın silinmesini onayla", "İade et, 14 gün iade hakkı", "Confirm return - refund within 5 days", "Refund within 5 days. Refund order", "Sipariş 1234, iade talebi oluştur", "1234 nolu sipariş için iade talebi oluştur",
+                     "Sipariş no 1234 - Sözleşmeyi feshet", "Order 1234 - Delete order", "Order 1234: End subscription", "Sipariş iadesini onayla, sipariş no 1234", "Confirm sale - order 1234", "Order total $20 - Refund order",
+                     "Rezerve ürünü iade et", "Rezerve ürünü sat", "Reserve - Refund", "Reserve met - Sell", "Reserve price met. Confirm sale", "Sipariş no 1234 - Para çek", "Para çek, sipariş no 1234",
+                     "Refund within 5 days - Void order", "Order 1234 - Void order", "Order 1234 - Reverse payment", "Sipariş 1234 - Geri gönder", "Confirm sale - sipariş no 1234"] {
+            #expect(!takes("Yes, pay", name) && !takes("Evet, öde", name) && takes(Answer.aloud(.pay, "Press “\(name)” in Shop?"), name), "\(name)")
+        }
+        #expect(takes(Answer.aloud(.pay, "Press “Sipariş ver, iade edilemez” in Shop?"), "Sipariş ver, iade edilemez") && takes("Yes, refund it", "Sipariş 1234, iade talebi oluştur"))
+        #expect(takes("Yes, delete it", "Confirm order deletion") && takes("Yes, delete it", "Confirm account deletion") && takes("Yes, sell it", "Liquidate") && takes("Evet, sonlandır", "Aboneliği sonlandır"))
         #expect(!takes("Yes, pay", "Sat, vazgeçilebilir") && takes("Yes, sat tekrar satın alınabilir", "Sat, tekrar satın alınabilir"))
     }
 

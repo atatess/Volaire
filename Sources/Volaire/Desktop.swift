@@ -399,9 +399,7 @@ final class Desktop: NSObject, NSWindowDelegate {
                 self?.justStopped = false
             }
         }
-        // The rest of a sentence must not start again what has just ended. Words said into a question may be its answer.
-        if live.phase != .finished, live.phase != .asking { voice.drop() }
-        voice.workEnded(asking: live.phase == .asking, led: live.cameToSomething)
+        voice.workEnded(live.phase, led: live.cameToSomething)
         attend()
     }
 

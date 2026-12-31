@@ -46,10 +46,15 @@ mkdir -p "$contents/MacOS" "$contents/Resources"
 
 cp "$bin_path/Volaire" "$contents/MacOS/Volaire"
 # The debug information names the folders of the Mac it was built on.
-if [[ "$configuration" == release ]]; then xcrun strip -S "$contents/MacOS/Volaire"; fi
+if [[ "$configuration" == release ]]; then
+    xcrun strip -S "$contents/MacOS/Volaire"
+    if grep -aqF "$root/" "$contents/MacOS/Volaire"; then echo "The app names the folder it was built in. Is there a #filePath outside of #if DEBUG?" >&2; exit 1; fi
+fi
 cp Resources/Info.plist "$contents/Info.plist"
 # What the guess about whom words are for has learned. See Scripts/hunch.
 cp Resources/Hunch.bin "$contents/Resources/Hunch.bin"
+# What reads English speech, with its licences. See Vendor/TinyASR.
+cp -R Resources/Speech "$contents/Resources/Speech"
 printf 'APPL????' > "$contents/PkgInfo"
 
 # SwiftPM resource bundles, if any target declares resources.

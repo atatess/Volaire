@@ -519,13 +519,15 @@ public struct Turns: Sendable {
 
     // MARK: The reader
 
+    /// How long the reader took last time. It may only be busy for a quarter of the time while someone speaks on and on.
+    public var effort = 0.0
     /// The sound that is worth reading now. Nil when all of it has been read, or was a moment ago.
     public var unread: Range<Double>? {
         guard speaking, reader != nil, let script else { return nil }
         // The end of a word is quiet, so it waits a moment for it, and is there before the pause counts.
         if time - quietSince >= 0.2 { return script.until < quietSince + 0.2 ? script.from..<time : nil }
         // Without a word so far, it is most likely music.
-        let wait = script.until - script.from > 2 && script.count == 0 ? 0.5 : limits.again
+        let wait = script.until - script.from > 2 && script.count == 0 ? 0.5 : max(limits.again, min(1, effort * 4))
         return time - script.until >= wait && time - script.from > 0.45 ? script.from..<time : nil
     }
     /// The sound before this is not needed any more.

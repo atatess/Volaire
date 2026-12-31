@@ -149,7 +149,7 @@ enum Addressee {
     /// What recognisers wrote for the name in our recordings. In a call, more words than these would send what nobody meant for Volaire.
     private static let misheard: Set<String> = ["voler", "voller", "valer", "valaer"]
     /// The same, but these are words, or nearly. Voltaire is somebody, too.
-    private static let misheardApart: Set<String> = ["valet", "valley", "vale", "vole", "vola", "volla", "volay", "voltaire"]
+    private static let misheardApart: Set<String> = ["valet", "valley", "vale", "vole", "vola", "volla", "volay", "valay", "voltaire"]
 
     /// How many letters have to change to turn one word into the other.
     static func distance(_ one: [Character], _ other: [Character]) -> Int {

@@ -426,7 +426,7 @@ import Testing
 
     @Test func anAppThatComesForwardOnItsOwnIsNotRead() async {
         let world = FakeWorld(), log = Log()
-        let mind = FakeMind([.pause(.milliseconds(150)), .text("read\n")], [.answer("ok")])
+        let mind = FakeMind([.until { world.state.front == 200 }, .pause(.milliseconds(150)), .text("read\n")], [.answer("ok")])
         await pilot(mind, world, log).request("read it")
         #expect(await eventually { mind.requests.count == 1 })
         world.set { $0.front = 200 }

@@ -212,6 +212,109 @@ import os
         #expect(room.heard.last == .ended(Words(all)), "\(room.heard)")
     }
 
+    // MARK: Work that fails
+
+    /// Only the wording spoke for what was said first, and nothing came of that. The request comes in the same breath.
+    @Test func aGuessThatFailedDoesNotEndTheBreath() async {
+        let first = "I'll be there in a minute", all = first + " save the file"
+        let (room, _) = room(OtherSound(), [first: .likely])
+        for event in [Heard.began, .words(first), .paused(Words(first))] { room.voice.hear(event) }
+        await room.settle()
+        #expect(room.voice.isGuess && room.heard.last == .paused(Words(first)), "\(room.heard)")
+        room.fail()
+        // Nobody knows yet whom the rest is for, so nothing begins again.
+        for event in [Heard.words(first + " save"), .paused(Words(all))] { room.voice.hear(event) }
+        await room.settle()
+        #expect(room.heard.last == .paused(Words(first)) && !room.voice.isSilent, "\(room.heard)")
+        await room.answer(all, true)
+        #expect(room.heard.suffix(2) == [.began, .paused(Words(all))], "\(room.heard)")
+        room.voice.hear(.ended(Words(all)))
+        await room.settle()
+        #expect(room.heard.last == .ended(Words(all)), "\(room.heard)")
+    }
+
+    /// What has just failed is not done again without a word more, and what was certainly for Volaire fails for good.
+    @Test(arguments: [true, false]) func whatFailedDoesNotBeginAgain(_ isKnown: Bool) async {
+        let text = "Open the budget", (room, _) = room(OtherSound(), [text: .likely])
+        for event in [Heard.began, .words(text), .paused(Words(text))] { room.voice.hear(event) }
+        await room.settle()
+        if isKnown { await room.answer(text, true) }
+        let before = room.heard.count
+        room.fail()
+        if !isKnown { await room.answer(text, true) }
+        for event in [Heard.words(isKnown ? text + " please" : text), .ended(Words(isKnown ? text + " please" : text))] { room.voice.hear(event) }
+        await room.settle()
+        #expect(room.heard.count == before, "\(room.heard)")
+        room.looks["Next slide"] = .likely
+        await room.say("Next slide")
+        await room.answer("Next slide", true)
+        #expect(room.heard.last == .ended(Words("Next slide")), "\(room.heard)")
+    }
+
+    /// The yes about the first words comes after the stop, or after a sigh. It says nothing about those.
+    @Test(arguments: ["stop", "never mind", "oh no", "dur"], [true, false]) func aStopAfterAFailureStays(_ more: String, _ isLate: Bool) async {
+        let text = "Open the budget", all = text + " " + more, count = 3 + more.split(separator: " ").count, (room, _) = room(OtherSound(), [text: .likely])
+        for event in [Heard.began, .words(text), .paused(Words(text))] { room.voice.hear(event) }
+        await room.settle()
+        room.fail()
+        if !isLate { await room.answer(text, true) }
+        let before = room.heard.count, said = Words(all, breaks: [3], cuts: [.init(3, at: 1), .init(count, at: 2)])
+        for event in [Heard.words(text + " " + more.prefix { $0 != " " }), .words(all), .paused(said)] { room.voice.hear(event) }
+        await room.settle()
+        if isLate { await room.answer(text, true) }
+        let new = room.heard.dropFirst(before)
+        #expect(!new.contains(.began) && !new.contains { "\($0)".contains("budget") }, "\(new)")
+        if more != "oh no" { #expect(new.contains(.paused(Words("Stop"))), "\(new)") }
+    }
+
+    /// No answer comes about all the words, as when the connection fails. That is no yes to begin again.
+    @Test func noAnswerDoesNotBeginAgain() async {
+        let text = "Open the budget", all = text + " oh no", (room, _) = room(OtherSound(), [text: .likely])
+        for event in [Heard.began, .words(text), .paused(Words(text))] { room.voice.hear(event) }
+        await room.settle()
+        room.fail()
+        await room.answer(text, true)
+        let before = room.heard.count
+        for event in [Heard.words(all), .paused(Words(all))] { room.voice.hear(event) }
+        await room.settle()
+        await room.answer(all, nil)
+        room.voice.hear(.ended(Words(all)))
+        await room.settle()
+        #expect(room.heard.count == before, "\(room.heard.dropFirst(before))")
+    }
+
+    /// The work fails while this Mac still looks at the next words. They have not been tried, so they are not lost.
+    @Test func wordsOnTheirWayOutlastAFailure() async {
+        let first = "I'll be there in a minute", all = first + " save the file", (room, _) = room(OtherSound(), [first: .likely])
+        for event in [Heard.began, .words(first), .paused(Words(first))] { room.voice.hear(event) }
+        await room.settle()
+        room.slow = [all]
+        room.voice.hear(.paused(Words(all)))
+        await room.settle()
+        #expect(room.heard.last == .paused(Words(first)), "\(room.heard)")
+        room.fail()
+        room.slow = []
+        await room.see(all)
+        await room.answer(all, true)
+        #expect(room.heard.suffix(2) == [.began, .paused(Words(all))], "\(room.heard)")
+        room.voice.hear(.ended(Words(all)))
+        await room.settle()
+        #expect(room.heard.last == .ended(Words(all)), "\(room.heard)")
+    }
+
+    /// Somebody asks for the next thing while the work before it fails. Those words had nothing to do with it.
+    @Test func wordsThatNobodyHasJudgedOutlastAFailure() async {
+        let (room, _) = room()
+        room.voice.stay()
+        for event in [Heard.began, .words("so what about the budget"), .paused(Words("so what about the budget"))] { room.voice.hear(event) }
+        await room.settle()
+        let hasBegun = room.heard.contains(.began)
+        room.fail()
+        room.voice.hear(.ended(Words("so what about the budget for May")))
+        await room.answer("so what about the budget for May", true)
+        #expect(room.heard.last == .ended(Words("so what about the budget for May")), "begun before: \(hasBegun), \(room.heard)")
+    }
+
     /// Whoever presses the shortcut for a stop means what follows it as well, also when they think for a while.
     @Test(arguments: [false, true]) func theShortcutOutlastsAStop(_ isCall: Bool) async {
         let all = "Never mind open the budget", (room, _) = room(isCall ? Self.call : OtherSound(), [all: .other])
@@ -307,6 +410,8 @@ import os
         say.executableURL = URL(filePath: "/usr/bin/say")
         say.arguments = ["-v", "Samantha", "-o", url.path, "--data-format=LEI16@16000", text]
         try say.run()
+        // Now and then it hangs for ever.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30) { if say.isRunning { say.terminate() } }
         say.waitUntilExit()
         return [Int16](repeating: 0, count: Int(after * 16_000)) + (try FileEar.read(url))
     }

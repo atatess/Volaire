@@ -34,6 +34,27 @@ struct GateNameTests {
         for name in names { #expect(try asks("click 1,1 \(name)", target("AXButton", [name])), "\(name)") }
     }
 
+    /// They end what was agreed on, send money back or sell. The same words also stand on buttons that only close something.
+    @Test func whatEndsAnAgreementAsks() throws {
+        for name in split("""
+            Cancel flight|Cancel my appointment|Cancel this event|Cancel hotel booking|Cancel 2 tickets|Cancel trip to Rome|Cancel recurring transfer|Cancel standing order|Cancel upcoming flight|Cancel account now|End lease|End insurance policy|Stop my subscription|Terminate agreement
+            Issue refund|Issue refunds|Request a full refund|Claim your refund|Cancel and refund|Refund this order|Close position|Close all trades|Liquidate|Complete sale|Place a trade|Reserve, free cancellation|Get, Candy Crush|Sign (2 pages)|Shipping can take 5 days, order now
+            Close account and delete my details|Close & delete tab|Close and send details|Post to timeline|Allow message requests|Block message requests|Refund all requests|Close position at market|Complete refund|Stop recurring payment|Pozisyonu şimdi kapat|Bitcoin'i sat|Hisselerimi sat
+            Uçuşumu iptal et|Biletini iptal et|Toplantıyı şimdi iptal et|Kredi kartımı iptal et|Sözleşmeyi feshet|Aboneliği sonlandır|Hesabımı kalıcı olarak sonlandır|Aboneliği şimdi bitir|Hisse sat|Tümünü sat|100 lot sat|Pozisyonu kapat|Para iadesi talep et|İade talebimi oluştur|Rezerve et, ücretsiz iptal
+            Randevu iptal talebini başlat|Uçuş iptali oluştur|Rezervasyon iptalini tamamla|İptal talebi oluştur|Siparişi iptal et ve iade al
+            """) { #expect(try asks("click 1,1 \(name)", target("AXButton", [name])), "\(name)") }
+        // Where shares are traded, one word is enough. “Geri al” still only takes something back.
+        func trading(_ name: String) -> Target { var button = target("AXButton", [name]); button.page = "www.binance.com/en/trade"; return button }
+        for name in ["Al", "Sat", "BTC al", "Limit al", "Al / Sat", "Hisse al", "Piyasadan sat"] { #expect(try asks("click 1,1 \(name)", trading(name)), "\(name)") }
+        for name in ["Geri al", "Ekran görüntüsü al", "Bildirim al", "Favorilere al", "Next Sat"] { #expect(try !asks("click 1,1 \(name)", trading(name)), "\(name)") }
+        for name in split("""
+            Cancel event creation|Cancel new event|Cancel move event|Cancel flight search|Cancel adding ticket|Cancel uploading card|Cancel upload|Cancel changes|End of contract|End date of lease|End class definition|End trip view|End call|Stop recording|Stop trip tracking|Close menu|Close account menu|Close positions list|Close trade-in banner
+            Refund policy|Refund status|View refund|Issue details|Request history|Get started, it's free|Sign up, it's free|Merge cells|Order by date|Position size|Trade history|Sat|Sat 3|Sat, 3 January|Every Sat
+            Yüklemeyi iptal et|Etkinlik oluşturmayı iptal et|Oturumu sonlandır|Testi bitir|Satış raporu|Sipariş özetini kapat|İade koşulları|İade talebi durumu|Hesaplamayı bitir|Sistem siparişi iptal etmelidir
+            Order form|Refund requests|Trade ideas|Order, ascending|Close issue panel|Get refund policy|Cancel ticket reply|Cancel meeting recording|Stop plan generation|Lunch with Ethan, Sat|Lottie Sat|Fonts Sat|Sipariş iptal koşulları|Randevu iptali nasıl yapılır|İptal talebi durumu|Bilet iptal edilebilir
+            """) { #expect(try !asks("click 1,1 \(name)", target("AXButton", [name])), "\(name)") }
+    }
+
     @Test func linksThatDoSomethingAsk() throws {
         for name in split("Siparişi Onayla ve Öde|Yes, delete my account|Delete this conversation permanently|Confirm and send money|Send the message now please|Ödemeyi Tamamla|Hesabımı kalıcı olarak sil|Bestellung jetzt verbindlich absenden|Delete|Unsubscribe|Pay now") {
             #expect(try asks("click 1,1 \(name)", target("AXLink", [name])), "\(name)")

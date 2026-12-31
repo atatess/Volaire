@@ -335,8 +335,7 @@ enum Trial {
         live.changed = { on in
             log("works", "\(on)")
             if on { return voice.stay() }
-            if live.phase != .finished, live.phase != .asking { voice.drop() }
-            voice.workEnded(asking: live.phase == .asking, led: live.cameToSomething)
+            voice.workEnded(live.phase, led: live.cameToSomething)
         }
         Doorkeeper.warm()
         lines = plan.tasks.first?.speech ?? []
