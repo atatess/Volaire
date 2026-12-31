@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/hero.svg" alt="Volaire. Say it. Watch your Mac do it." width="100%"></p>
 
 <p align="center">
-<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/badge/release-0.17.0-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Latest release"></a>
+<a href="https://github.com/atatess/Volaire/releases"><img src="https://img.shields.io/badge/release-0.17.1-8b5cf6?style=for-the-badge&labelColor=110e33" alt="Latest release"></a>
 <img src="https://img.shields.io/badge/macOS-14%2B-8b5cf6?style=for-the-badge&labelColor=110e33&logo=apple&logoColor=white" alt="macOS 14 or later">
 <img src="https://img.shields.io/badge/Swift-6-8b5cf6?style=for-the-badge&labelColor=110e33&logo=swift&logoColor=white" alt="Swift 6">
 <img src="https://img.shields.io/badge/dependencies-0-8b5cf6?style=for-the-badge&labelColor=110e33" alt="No dependencies">
@@ -120,10 +120,11 @@ Volaire can read English speech with [Parakeet TDT 0.6B v2](https://huggingface.
 
 Found a way around any of this? [Tell us privately](SECURITY.md).
 
-## Six days, ten releases
+## Seven days, eleven releases
 
 | Version | What it learned |
 | --- | --- |
+| [**0.17.1**](https://github.com/atatess/Volaire/releases/tag/v0.17.1) · 31 Dec | The first one that can arrive by itself |
 | [**0.17**](https://github.com/atatess/Volaire/releases/tag/v0.17.0) · 30 Dec | Stops missing requests, keeps itself up to date |
 | [**0.16.2**](https://github.com/atatess/Volaire/releases/tag/v0.16.2) · 29 Dec | Installs beautifully and shows newcomers the way |
 | [**0.16.1**](https://github.com/atatess/Volaire/releases/tag/v0.16.1) · 29 Dec | Keeps talk with others out more strictly |
